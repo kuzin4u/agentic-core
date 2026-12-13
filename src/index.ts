@@ -5,6 +5,7 @@ export * from "./idempotency.js";
 export * from "./signing.js";
 export * from "./sf.js";
 export * from "./http-signatures.js";
+export * from "./http-signatures-compat.js";
 export * from "./events.js";
 export * from "./money.js";
 export * from "./sql.js";
