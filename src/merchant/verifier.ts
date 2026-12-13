@@ -1,6 +1,7 @@
 // Проверка обращения агента у продавца (К25 п. 3–5; РП22 п. 2–3, MERCHANT-API §3–4 платформы).
 // Каталог ключей — через порт потребителя, HTTP в ядре нет. Подпись — по байтам тела (К22).
-import { ed25519Verifier, verifyRequestAsync, type AsyncNonceStore, type HttpLike, type Verifier } from "../signing.js";
+import { ed25519Verifier, type AsyncNonceStore, type HttpLike, type Verifier } from "../signing.js";
+import { verifyRequestCompatAsync, DEFAULT_ACCEPT_LEGACY_UNTIL } from "../http-signatures-compat.js";
 import { jwkSpki, parseAgentJwks, type AgentJwk } from "./jwks.js";
 import { decodePaymentPackage, type PaymentPackage } from "./package.js";
 
@@ -35,6 +36,12 @@ export interface MerchantVerifierOptions {
   /** часы, мс Unix */
   readonly now?: () => number;
   readonly verifier?: Verifier;
+  /**
+   * До какой даты (ISO 8601) принимается **прежний** профиль подписи агента (кирпич ПД5.1). По умолчанию —
+   * `DEFAULT_ACCEPT_LEGACY_UNTIL`: продавцу нельзя перестать принимать обращения оттого, что дата не задана.
+   * Негодная дата — отказ прежнему профилю (fail-closed).
+   */
+  readonly acceptLegacyUntilIso?: string;
 }
 
 /** Состояние каталога — в диагностику набора (К25 п. 2). */
@@ -78,6 +85,8 @@ export class MerchantAgentVerifier {
       refetchMinSec: opts.refetchMinSec ?? 30,
       now: opts.now ?? Date.now,
       verifier: opts.verifier ?? ed25519Verifier,
+      // Продавцу нельзя перестать принимать обращения оттого, что дату снятия профиля не задали (кирпич ПД5.1).
+      acceptLegacyUntilIso: opts.acceptLegacyUntilIso ?? DEFAULT_ACCEPT_LEGACY_UNTIL,
     };
     if (!(Number.isFinite(o.skewSec) && o.skewSec > 0)) throw new RangeError("skewSec — положительное число секунд");
     if (!nonNegInt(o.defaultMaxAgeSec)) throw new RangeError("defaultMaxAgeSec — целое число секунд ≥ 0");
@@ -145,14 +154,28 @@ export class MerchantAgentVerifier {
     if (jwk.agent_code !== agentCode) return refused("AGENT_MISMATCH");
     if (nowMs < jwk.nbf * 1000 || nowMs >= jwk.exp * 1000) return refused("KEY_EXPIRED");
 
-    const r = await verifyRequestAsync(
-      { ...req, headers: h, body: req.body ?? EMPTY },
-      (k) => (k === kid ? { alg: "ed25519", publicKey: jwkSpki(jwk), status: "ACTIVE" } : undefined),
+    // Оба профиля подписи (кирпич ПД5.1): ключ уже прочитан выше (jwk), неповтор — асинхронный, поэтому
+    // `verifyRequestCompatAsync`. Прежний профиль принимается до даты снятия; после неё продавец отвечает тем же
+    // `SIGNATURE_INVALID` — своего кода у продавца для этого нет, и вводить его здесь было бы изменением
+    // договорённости с продавцами (К25).
+    const r = await verifyRequestCompatAsync(
       {
-        now: nowMs,
-        skewSec: this.#o.skewSec,
-        seenNonce: (n) => (n === "" ? Promise.resolve(true) : this.#o.nonces.seen(`${agentCode}\u0000${n}`)),
-        verifier: this.#o.verifier,
+        method: req.method, scheme: "https", authority: h["host"] ?? "",
+        path: req.path, ...(req.query !== undefined ? { query: req.query } : {}), headers: h,
+      },
+      {
+        requiredComponents: ["@method", "@target-uri", "x-agent-code", "content-digest"],
+        skewSec: this.#o.skewSec, requireNonce: true, body: req.body ?? EMPTY,
+      },
+      {
+        lookupKey: (k) => (k === kid ? { alg: "ed25519", publicKey: jwkSpki(jwk), status: "ACTIVE" } : undefined),
+        nowSec: Math.floor(nowMs / 1000),
+        ...(this.#o.verifier ? { verifier: this.#o.verifier } : {}),
+      },
+      {
+        acceptLegacyUntilIso: this.#o.acceptLegacyUntilIso,
+        legacySkewSec: this.#o.skewSec,
+        seenNonce: (n) => this.#o.nonces.seen(`${agentCode}\u0000${n}`),
       },
     );
     return r.ok ? { kind: "agent", agentCode, kid } : refused("SIGNATURE_INVALID");

@@ -18,12 +18,39 @@ import {
 
 export type CompatCode = Verify9421Code | "LEGACY_PROFILE_EXPIRED";
 
+/**
+ * Срок приёма прежнего профиля по умолчанию у сторон ядра — заглушки ПАО и верификатора продавца (кирпич ПД5.1).
+ *
+ * **Это не дата снятия профиля в Платформе:** её называет владелец, и живёт она в стендовых параметрах. Здесь —
+ * значение для тех, кому нельзя перестать принимать обращения оттого, что дату не задали: заведомо далёкое, чтобы
+ * прогоны и продавцы не падали от наступления календаря. Своя дата — полем `acceptLegacyUntilIso`.
+ */
+export const DEFAULT_ACCEPT_LEGACY_UNTIL = "2099-01-01T00:00:00Z";
+
+/**
+ * `nonce` и `created` **подтверждённой** подписи возвращаются наружу намеренно (кирпич ПД5.1).
+ *
+ * Без них потребитель вынужден разбирать заголовки сам, до проверки, — и тогда у него появляется дыра повтора:
+ * проверка перебирает **все** подписи сообщения и подтверждает любую сошедшуюся, а записывается `nonce`,
+ * прочитанный из текста. Негодная подпись со свежим `nonce` первой меткой, настоящая — второй: подтверждается
+ * вторая, в хранилище уходит `nonce` первой, `nonce` настоящей не расходуется, и обращение с верной подписью
+ * повторяется в пределах окна. Это не выдумка: ровно так и вышло в Платформе (её расхождение 112), потому что
+ * `verifyRequestCompat` v0.14.0 отдавал только `label` и `keyid`. Значения из `@signature-params` подписаны, то
+ * есть отправитель не может подменить их, не сломав подпись.
+ */
 export type CompatResult =
-  | { ok: true; profile: "rfc9421"; label: string; keyid: string }
-  | { ok: true; profile: "legacy"; keyid: string }
+  | { ok: true; profile: "rfc9421"; label: string; keyid: string; nonce?: string; created?: number }
+  | { ok: true; profile: "legacy"; keyid: string; nonce?: string }
   | { ok: false; code: CompatCode; reason: string };
 
 export interface CompatOptions {
+  /**
+   * **Неповтор у двух профилей проверяют разные места, и это ловушка.** У прежнего профиля — `legacySeenNonce`
+   * отсюда; у полного — `deps.seenNonce` проверки RFC 9421. Передать только одно из двух значит оставить второй
+   * профиль без проверки повтора, **молча**: вызов не падает и ничего не сообщает. Так и вышло в заглушке ПАО при
+   * этом самом кирпиче — `nonce` записывался, но не сверялся, и повтор проходил; поймал собственный тест повтора.
+   * Для сторон с асинхронным хранилищем есть `verifyRequestCompatAsync`: там неповтор один на оба профиля.
+   */
   /** До какой даты (ISO 8601) принимается прежний профиль. Прошла — прежний профиль отвергается. */
   acceptLegacyUntilIso: string;
   /** Окно времени прежнего профиля, секунды (у нового — своё, в `VerifyPolicy.skewSec`). */
@@ -53,7 +80,12 @@ export function verifyRequestCompat(
   if (!legacy) {
     const r: Verify9421Result = verifyMessage(msg, policy, deps);
     return r.ok
-      ? { ok: true, profile: "rfc9421", label: r.label, keyid: r.keyid }
+      ? {
+          ok: true, profile: "rfc9421", label: r.label, keyid: r.keyid,
+          // Из подписанного материала (`@signature-params`), а не из текста заголовков.
+          ...(r.params.nonce !== undefined ? { nonce: r.params.nonce } : {}),
+          ...(r.params.created !== undefined ? { created: r.params.created } : {}),
+        }
       : { ok: false, code: r.code, reason: r.reason };
   }
 
@@ -81,10 +113,54 @@ export function verifyRequestCompat(
     seenNonce: o.legacySeenNonce,
     ...(deps.verifier ? { verifier: deps.verifier } : {}),
   });
-  if (r.ok) return { ok: true, profile: "legacy", keyid: r.kid };
+  // У прежнего профиля `nonce` — заголовок, и он входит в подпись (РП16), поэтому отдаётся тем же полем: потребителю
+  // не нужно знать, каким профилем пришло обращение, чтобы записать неповтор.
+  if (r.ok) {
+    const legacyNonce = msg.headers["x-nonce"] ?? msg.headers["X-Nonce"];
+    return { ok: true, profile: "legacy", keyid: r.kid, ...(legacyNonce !== undefined ? { nonce: legacyNonce } : {}) };
+  }
   return r.code === "AGENT_KEY_REVOKED"
     ? { ok: false, code: "KEY_REVOKED", reason: "key is revoked (previous profile)" }
     : { ok: false, code: "SIGNATURE_INVALID", reason: "signature does not verify (previous profile)" };
+}
+
+/**
+ * То же, что `verifyRequestCompat`, но для сторон с **асинхронным** хранилищем неповтора (кирпич ПД5.1).
+ *
+ * Зачем в ядре. Проверка профиля синхронна, а у настоящих потребителей — верификатора продавца здесь, шлюза ПАО в
+ * Платформе — `nonce` живёт в асинхронном хранилище. Каждый из них вынужден был писать **свою** обёртку вокруг
+ * синхронной проверки, повторяя её порядок: ключ до проверки, `nonce` после. Платформа такую копию уже написала
+ * (её расхождение 110), и в первой же редакции копии открылась дыра повтора (её расхождение 112). Порядок,
+ * который легко воспроизвести неверно, обязан жить **в одном месте** — здесь.
+ *
+ * Порядок, который держится: подпись проверяется первой, и только у **подтверждённой** подписи берётся `nonce`;
+ * значения из обращений с негодной подписью в хранилище не попадают (РП23 п. 6.2). Ключ сторона читает сама, до
+ * вызова, и передаёт значением — асинхронного поиска ключа здесь нет намеренно: иначе понадобился бы второй
+ * порядок («ключ во время проверки»), а он и есть источник ошибок.
+ */
+export async function verifyRequestCompatAsync(
+  msg: SignMessage,
+  policy: VerifyPolicy,
+  deps: VerifyDeps,
+  o: Omit<CompatOptions, "legacySeenNonce"> & {
+    /** Проверка и запись неповтора одной командой: `true` — значение уже встречалось (РП30 п. 2). */
+    seenNonce: (nonce: string) => Promise<boolean>;
+  },
+): Promise<CompatResult> {
+  // Проверка без неповтора: сначала подпись. `legacySeenNonce` отвечает «не встречался» — проверку неповтора для
+  // обоих профилей делает один код ниже, иначе у профилей разошёлся бы порядок.
+  const r = verifyRequestCompat(msg, policy, deps, { ...o, legacySeenNonce: () => false });
+  if (!r.ok) return r;
+
+  const nonce = r.nonce;
+  // Пустой `nonce` — отказ, а не «значение есть»: иначе одно пустое значение прошло бы сколько угодно раз.
+  if (policy.requireNonce === true && (nonce === undefined || nonce === "")) {
+    return { ok: false, code: "SIGNATURE_INVALID", reason: "nonce is required and empty" };
+  }
+  if (nonce !== undefined && nonce !== "" && (await o.seenNonce(nonce))) {
+    return { ok: false, code: "SIGNATURE_REPLAY", reason: "nonce has already been used" };
+  }
+  return r;
 }
 
 /** Сколько осталось до снятия прежнего профиля, суток (отрицательное — срок прошёл). Для предупреждений в журнале. */
