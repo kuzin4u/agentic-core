@@ -249,10 +249,21 @@ export function signMessage(msg: SignMessage, signer: Signer, o: SignOptions): R
   return headers;
 }
 
+/** Подпись ответа (§ 2.4). Компоненты с параметром `;req` берут значение из **запроса**, к которому ответ относится:
+ *  без такой привязки подписанный ответ можно переставить к другому запросу, и подпись останется верной. */
+export function signResponse(
+  res: SignMessage, request: SignMessage, signer: Signer, o: SignOptions,
+): Record<string, string> {
+  return signMessage({ ...res, related: request }, signer, o);
+}
+
 /** Условия приёма — параметры, а не константы: профиль задаётся вызывающим (условие чата п. 1). */
 export interface VerifyPolicy {
   /** Имена компонентов, без которых подпись не принимается (сравнение по имени, параметры компонента не учитываются). */
   requiredComponents: readonly string[];
+  /** Имена компонентов, которые обязаны быть подписаны **с привязкой к запросу** (`;req`, § 2.4).
+   *  Для ответа это и есть проверка «подпись относится к этому запросу, а не к любому». */
+  requiredRequestBound?: readonly string[];
   /** Допустимые значения `alg`; пустой список — не проверять (алгоритм тогда решает сам `Verifier`). */
   allowedAlgs?: readonly string[];
   /** Допустимое расхождение `created` с текущим временем, секунды. */
@@ -280,6 +291,7 @@ export type Verify9421Code =
   | "SIGNATURE_EXPIRED"
   | "SIGNATURE_REPLAY"
   | "COMPONENT_MISSING"
+  | "REQUEST_BINDING_MISSING"
   | "ALG_NOT_ALLOWED"
   | "KEY_UNKNOWN"
   | "KEY_REVOKED";
@@ -318,6 +330,17 @@ function verifyOne(msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, d
   for (const need of policy.requiredComponents) {
     if (!names.has(need.toLowerCase())) {
       return { ok: false, code: "COMPONENT_MISSING", reason: `component ${need} is not signed` };
+    }
+  }
+  for (const need of policy.requiredRequestBound ?? []) {
+    const bound = p.components.some(
+      (c) => c.name.toLowerCase() === need.toLowerCase() && c.params?.get("req") === true,
+    );
+    if (!bound) {
+      return {
+        ok: false, code: "REQUEST_BINDING_MISSING",
+        reason: `component ${need} is not signed with ;req: the signature does not bind this response to its request`,
+      };
     }
   }
   if (policy.tag !== undefined && p.params.tag !== policy.tag) {
@@ -376,7 +399,22 @@ function verifyOne(msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, d
   return { ok: true, label: p.label, keyid: p.params.keyid, components: p.components, params: p.params };
 }
 
+/** Проверка подписи ответа: связанный запрос передаётся явно, иначе компоненты с `;req` негде взять. */
+export function verifyResponse(
+  res: SignMessage, request: SignMessage, policy: VerifyPolicy, deps: VerifyDeps,
+): Verify9421Result {
+  return verifyMessage({ ...res, related: request }, policy, deps);
+}
+
 /** Состав полей по умолчанию для обращений агента к Платформе — **не** константа профиля, а наш выбор по умолчанию. */
 export const DEFAULT_REQUEST_COMPONENTS: readonly ComponentId[] = [
   { name: "@method" }, { name: "@target-uri" }, { name: "content-digest" },
+];
+
+/** Состав по умолчанию для подписи ответа: статус, тело и привязка к запросу (`;req`) — тоже наш выбор, не константа. */
+export const DEFAULT_RESPONSE_COMPONENTS: readonly ComponentId[] = [
+  { name: "@status" },
+  { name: "content-digest" },
+  { name: "@method", params: new Map<string, SfBare>([["req", true]]) },
+  { name: "@target-uri", params: new Map<string, SfBare>([["req", true]]) },
 ];
