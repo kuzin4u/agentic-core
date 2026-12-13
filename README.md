@@ -96,6 +96,40 @@ await nonces.purge(); // по расписанию
 - **`PaoStub`** (`/pao`) проверяет подпись по байтам, затем — после статуса агента — декодирует тело строго: не UTF-8 — 400 `REQUEST_INVALID` и запись `тело не UTF-8` в `violations` (до v0.12.0 — 401 `SIGNATURE_INVALID`). BOM не снимается, как у Платформы: JSON с BOM — `тело не JSON`.
 - В типах `lib` `Uint8Array<ArrayBufferLike>` не `BodyInit` (`fetch`): при отправке байтов из `HttpLike.body` нужен `Buffer` или приведение.
 
+## Подпись HTTP по RFC 9421 — полный профиль (ПД1–ПД4, с v0.14.0)
+
+`src/http-signatures.ts` — профиль **RFC 9421** (HTTP Message Signatures) со структурированными полями RFC 9651.
+Прежний профиль `signing.ts` работает как работал; новые интеграции делаются на этом.
+
+```ts
+import { signMessage, verifyMessage, signResponse, verifyResponse, DEFAULT_REQUEST_COMPONENTS } from "@kuzin4u/agentic-core";
+
+const headers = signMessage(msg, signer, { components: DEFAULT_REQUEST_COMPONENTS, nonce, expiresInSec: 60, body });
+const r = verifyMessage({ ...msg, headers }, policy, { lookupKey, nowSec, seenNonce });
+```
+
+- **Состав полей и параметры подписаны:** в основу входит строка `"@signature-params"` (§ 2.5). Убрать компонент
+  из списка или дописать параметр, не сломав подпись, нельзя — это проверяется на эталонах.
+- **Время и неповтор — параметры подписи:** `created`, `expires`, `nonce` (прежние `x-timestamp` / `x-nonce`
+  остаются только в переходном режиме).
+- **Чужая подпись принимается:** метка любая (`sig1`, `reqres`, своя у шлюза), порядок параметров любой, подписей в
+  сообщении может быть несколько — проверяется первая подходящая под условия. Разбор строгий: мусор в поле,
+  не-ASCII в строке, незакрытая скобка дают `SIGNATURE_MALFORMED`, а не «подпись не сходится».
+- **Подпись ответа** (§ 2.4): `@status` и привязка к запросу через `;req` — `signResponse` / `verifyResponse`.
+  Требование привязки включается `requiredRequestBound`; её отсутствие — отдельный код `REQUEST_BINDING_MISSING`,
+  потому что «ответ не привязан к запросу» и «подпись не сходится» разбираются по-разному.
+- **Профиль — параметры, а не константы:** `VerifyPolicy` задаёт обязательные компоненты, допустимые `alg`, окно
+  времени, `maxAgeSec`, требование `nonce`/`expires`, метку и `tag`. `DEFAULT_REQUEST_COMPONENTS` и
+  `DEFAULT_RESPONSE_COMPONENTS` — наш выбор по умолчанию, а не требование стандарта.
+- **`nonce` проверяется после подписи:** в хранилище не попадают значения из чужих и неподписанных обращений
+  (как и в прежнем профиле, К6 п. 13).
+- **Переходный режим** — `src/http-signatures-compat.ts`: `verifyRequestCompat` принимает оба профиля до даты
+  снятия `acceptLegacyUntilIso`; после неё — `LEGACY_PROFILE_EXPIRED`, негодная дата — тоже отказ (fail-closed).
+  Подписи прежним профилем этот модуль не предоставляет вовсе.
+- **Эталоны** — `tests/http-signatures-vectors.test.ts`: основа из RFC сверяется побайтно (B.2.2, B.2.6, пример
+  § 2.4), опубликованная подпись `sig-b26` проверяется открытым ключом `test-key-ed25519`. Закрытого ключа
+  эталона в репозитории нет.
+
 ## Слабые ключи Ed25519 (К10, с v0.3.0)
 
 `isWeakEd25519(x: Buffer)` — 32 байта точки: слабый — неканоническая запись, точка не на кривой или малого порядка. `ed25519Verifier` такие ключи отвергает сам; функция — для реестров ключей у потребителей. Векторы — раздел `ed25519_weak_keys`.
