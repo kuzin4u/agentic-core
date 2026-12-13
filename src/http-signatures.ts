@@ -224,6 +224,9 @@ export interface SignOptions {
   tag?: string;
   /** Добавить `content-digest` по телу перед подписью (если тело задано и заголовка ещё нет). */
   body?: string | Uint8Array;
+  /** Не ставить параметр `alg`: RFC 9421 § 2.3 разрешает его опускать, когда алгоритм известен из `keyid`
+   *  (так сделано в эталонах приложения B). Проверяющая сторона тогда берёт алгоритм из записи ключа. */
+  omitAlg?: boolean;
 }
 
 /** Подпись сообщения: возвращает заголовки `signature-input`, `signature` и (при теле) `content-digest`. */
@@ -238,7 +241,7 @@ export function signMessage(msg: SignMessage, signer: Signer, o: SignOptions): R
     expires: o.expiresInSec === undefined ? undefined : created + o.expiresInSec,
     nonce: o.nonce,
     keyid: signer.kid,
-    alg: signer.alg,
+    alg: o.omitAlg ? undefined : signer.alg,
     tag: o.tag,
   };
   const label = o.label ?? "sig1";
