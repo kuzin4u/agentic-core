@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson } from "../canonical.js";
-import { signRequest, type Signer } from "../signing.js";
+import { contentDigest, signRequest, type Signer } from "../signing.js";
+import { signMessage, type SignMessage } from "../http-signatures.js";
 import type { PaoClientCode } from "./client-diag.js";
 import { PAO_ERRORS, PAO_OPERATIONS, type PaoOperations, type PaoOperationKey, type PaoUnsignedOperationKey, type Error as PaoErrorBody, type ErrorCode } from "./types.js";
 
@@ -51,6 +52,20 @@ export interface PaoClientOptions {
   idempotencyKey?: () => string;
   /** Точка расширения: проверка ответа (Platform-Signature — позже, SEC-1/PS-05). Исключение отклоняет ответ. */
   inspectResponse?: (r: { op: PaoOperationKey; status: number; headers: Headers; body: string }) => void;
+  /**
+   * Профиль подписи обращений (кирпич ПД5.1).
+   *
+   * `legacy` — **по умолчанию**: `x-timestamp`, `x-nonce`, метка `sig1` (РП16). Поведение v0.14.0 не меняется ни на
+   * байт, и ни один существующий вызывающий не замечает этой опции.
+   *
+   * `rfc9421` — полный профиль: `nonce` и `created` уходят **параметрами подписи**, а не заголовками; компоненты
+   * `@method`, `@target-uri`, `x-agent-code`, `content-digest`. Заголовков `x-timestamp` и `x-nonce` в обращении
+   * нет вовсе — в этом и разница профилей, а не в одной метке.
+   *
+   * Почему точка замены, а не переключение по умолчанию: профиль выбирает **владелец обращения** — агент знает,
+   * какой контур его принимает. Переход рельсов целиком — отдельное решение с датой снятия прежнего профиля.
+   */
+  signatureProfile?: "legacy" | "rfc9421";
 }
 
 /** Операции, которые клиент допускает по типам: собран без подписанта — только неподписанные (К18 п. 4).
@@ -67,6 +82,8 @@ export class PaoClient<O extends PaoClientOptions = PaoClientOptions> {
 
   constructor(opts: O) {
     this.o = {
+      // Прежний профиль по умолчанию: поведение v0.14.0 не меняется (ПД5.1 п. 1).
+      signatureProfile: "legacy",
       maxAttempts: 3,
       backoffMs: (n) => 200 * 2 ** (n - 1),
       maxRetryAfterSec: 30,
@@ -104,15 +121,27 @@ export class PaoClient<O extends PaoClientOptions = PaoClientOptions> {
 
     for (let attempt = 1; ; attempt++) {
       // Без подписи (`GET /.well-known/pao-configuration`) заголовков агента нет: запрос не раскрывает, кто спрашивает (CO-1 агента).
-      const headers: Record<string, string> = spec.signed ? {
-        "x-agent-code": this.o.agentCode,
-        "x-timestamp": this.o.now().toISOString().slice(0, 19) + "Z",
-        "x-nonce": this.o.nonce(),
-      } : {};
+      const rfc9421 = this.o.signatureProfile === "rfc9421";
+      const nonce = this.o.nonce();
+      // У полного профиля `nonce` и время — параметры подписи, а не заголовки: отдельных `x-nonce` и `x-timestamp`
+      // в обращении нет (ПД5.1). `x-agent-code` остаётся — им Платформа находит запись агента до проверки подписи.
+      const headers: Record<string, string> = spec.signed
+        ? (rfc9421
+            ? { "x-agent-code": this.o.agentCode }
+            : {
+                "x-agent-code": this.o.agentCode,
+                "x-timestamp": this.o.now().toISOString().slice(0, 19) + "Z",
+                "x-nonce": nonce,
+              })
+        : {};
       if (key) headers["idempotency-key"] = key;
       if (spec.body !== undefined) headers["content-type"] = "application/json";
       const signed = spec.signed && signer
-        ? signRequest({ method: spec.method, path, query, headers, body }, signer).headers
+        ? (rfc9421
+            ? signFullProfile({ method: spec.method, path, query, headers, body }, signer, {
+                baseUrl: this.o.baseUrl, nonce, created: Math.floor(this.o.now().getTime() / 1000),
+              })
+            : signRequest({ method: spec.method, path, query, headers, body }, signer).headers)
         : headers;
       const last = attempt >= this.o.maxAttempts;
 
@@ -156,6 +185,37 @@ export class PaoClient<O extends PaoClientOptions = PaoClientOptions> {
 
 /** `retry` по x-pao-errors (РП16), если пара «код, HTTP-статус» есть в таблице. Иначе — как прислала Платформа:
  *  код новее этой версии ПАО или отказ вне таблицы (например, 500 с кодом UPSTREAM_UNAVAILABLE). */
+/**
+ * Подпись обращения полным профилем RFC 9421 (ПД5.1). Отдельной функцией, а не веткой внутри вызова: состав
+ * компонентов — часть профиля, и он должен читаться одним куском, рядом с объяснением.
+ *
+ * `content-digest` ставится и у обращения без тела (digest пустой строки, РП16): состав подписи одинаков у всех
+ * методов, и принимающая сторона не угадывает, какой набор пришёл.
+ */
+function signFullProfile(
+  req: { method: string; path: string; query: string; headers: Record<string, string>; body: string },
+  signer: Signer,
+  o: { baseUrl: string; nonce: string; created: number },
+): Record<string, string> {
+  const url = new URL(o.baseUrl);
+  const headers: Record<string, string> = { ...req.headers, "content-digest": contentDigest(req.body) };
+  const msg: SignMessage = {
+    method: req.method,
+    scheme: url.protocol === "http:" ? "http" : "https",
+    authority: url.host,
+    path: req.path,
+    ...(req.query !== "" ? { query: req.query } : {}),
+    headers,
+  };
+  const sig = signMessage(msg, signer, {
+    components: [{ name: "@method" }, { name: "@target-uri" }, { name: "x-agent-code" }, { name: "content-digest" }],
+    created: o.created,
+    nonce: o.nonce,
+    body: req.body,
+  });
+  return { ...headers, ...sig };
+}
+
 function retryAdvice(status: number, body: PaoErrorBody | undefined): RetryAdvice {
   if (!body) return "never";
   const row = Object.hasOwn(PAO_ERRORS, body.code) ? PAO_ERRORS[body.code] : undefined;
