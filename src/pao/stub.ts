@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { IdempotencyConflict, IdempotencyStore } from "../idempotency.js";
-import { verifyRequest } from "../signing.js";
+import { verifyRequestCompat, DEFAULT_ACCEPT_LEGACY_UNTIL } from "../http-signatures-compat.js";
 import { ed25519SpkiPoint } from "../ed25519.js";
 import { PAO_ERRORS, PAO_OPERATIONS, type Configuration, type ErrorCode, type Key, type Error as PaoErrorBody, type PaoOperationKey, type PaoOperations } from "./types.js";
 import { validatePao } from "./validate.js";
@@ -62,6 +62,12 @@ export interface PaoStubOptions {
   keyOverlapDays?: number;
   /** Retry-After у отказов 429 и 503, если в отказе не задан свой; секунд. По умолчанию 1. */
   retryAfterSec?: number;
+  /**
+   * До какой даты (ISO 8601) заглушка принимает **прежний** профиль подписи (кирпич ПД5.1). По умолчанию —
+   * `DEFAULT_ACCEPT_LEGACY_UNTIL`: заглушка нужна для испытаний, и в них прежний профиль обязан работать, пока
+   * срок не назван явно. Негодная дата — отказ прежнему профилю, а не бессрочный приём (fail-closed).
+   */
+  acceptLegacyUntilIso?: string;
   now?: () => number;
   /** Локальный лог исключений обработчиков; по умолчанию console.error. В ответ клиенту подробности не попадают. */
   log?: (message: string, error: unknown) => void;
@@ -170,22 +176,49 @@ export class PaoStub {
       const agent = this.opts.agents.find((a) => a.agentCode === agentCode);
       if (!agent) return fail({ code: "AGENT_UNKNOWN" });
       const now = this.now();
-      const v = verifyRequest(
-        { method, path: url.pathname, query: url.search.replace(/^\?/, ""), headers, body: raw },
-        (k) => {
-          const key = agent.keys.find((x) => x.kid === k);
-          return key && { alg: key.alg, publicKey: key.publicKey, status: keyStatus(key, now) };
+      // Оба профиля подписи (кирпич ПД5.1): признак выбирает ядро (`looksLegacy`), а не заглушка. Прежний профиль
+      // принимается до даты снятия, после неё — `LEGACY_PROFILE_EXPIRED`; негодная дата тоже отказ (fail-closed).
+      const lookupKey = (k: string): { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" } | undefined => {
+        const key = agent.keys.find((x) => x.kid === k);
+        return key && { alg: key.alg, publicKey: key.publicKey, status: keyStatus(key, now) };
+      };
+      const skewSec = this.opts.skewSec ?? 300;
+      const seen = (n: string): boolean => !n || this.nonces.has(`${agentCode} ${n}`);
+      const v = verifyRequestCompat(
+        {
+          method,
+          // Узел — из заголовка `Host` обращения, а не из `url.host`: `url` построен против выдуманной базы
+          // `http://stub` (строка выше), и в основу подписи ушёл бы узел `stub`, которого клиент не подписывал.
+          // Заглушка слушает обычный HTTP, поэтому схема `http`.
+          scheme: "http", authority: headers["host"] ?? "",
+          path: url.pathname, query: url.search.replace(/^\?/, ""), headers,
         },
         {
-          now,
-          skewSec: this.opts.skewSec ?? 300,
-          // Только проверка: nonce запоминается после успешной проверки подписи (РП23 п. 6.2).
-          seenNonce: (n) => !n || this.nonces.has(`${agentCode} ${n}`),
+          // Состав полного профиля — тот же, которым подписывает клиент ядра и которого ждёт Платформа.
+          requiredComponents: ["@method", "@target-uri", "x-agent-code", "content-digest"],
+          skewSec, requireNonce: true, body: raw,
+        },
+        // `seenNonce` обязателен и здесь: у полного профиля неповтор проверяет **он**, а `legacySeenNonce` ниже
+        // относится только к прежнему профилю. Без него заглушка записывала бы nonce и не сверяла его — повтор
+        // проходил бы (поймано своим же тестом повтора).
+        { lookupKey, nowSec: Math.floor(now / 1000), seenNonce: seen },
+        {
+          acceptLegacyUntilIso: this.opts.acceptLegacyUntilIso ?? DEFAULT_ACCEPT_LEGACY_UNTIL,
+          legacySkewSec: skewSec,
+          legacySeenNonce: seen,
         },
       );
-      if (!v.ok) return fail({ code: v.code });
+      if (!v.ok) {
+        // `LEGACY_PROFILE_EXPIRED` — свой код ядра, агенту ПАО его не отдать: в x-pao-errors такого кода нет.
+        // Обращение снятым профилем для агента неотличимо от негодной подписи, и это сознательно: новый код ПАО —
+        // изменение публичного контракта. Нарушение записывается, чтобы причина была видна в прогоне.
+        if (v.code === "LEGACY_PROFILE_EXPIRED") this.violations.push(`${method} ${url.pathname}: ${v.reason}`);
+        return fail({ code: v.code === "KEY_REVOKED" ? "AGENT_KEY_REVOKED" : "SIGNATURE_INVALID" });
+      }
       call.agentCode = agentCode; // подпись агента проверена — и у приостановленного (К24)
-      this.nonces.add(`${agentCode} ${nonce}`);
+      // Неповтор записывается значением ПОДТВЕРЖДЁННОЙ подписи (оно подписано), а не прочитанным из заголовка:
+      // иначе при нескольких подписях расходуется чужой nonce, а настоящий остаётся (дыра повтора, РП23 п. 6.2).
+      if (v.nonce !== undefined && v.nonce !== "") this.nonces.add(`${agentCode} ${v.nonce}`);
       if ((agent.status ?? "ACTIVE") !== "ACTIVE" && !STATUS_EXEMPT.has(op)) return fail({ code: "AGENT_SUSPENDED" });
     }
 

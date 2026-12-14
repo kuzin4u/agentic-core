@@ -141,6 +141,16 @@ describe("ПД4: переходный режим проверки подписи
 
   it("подписывать прежним профилем модуль не умеет — наружу выходит только проверка", async () => {
     const mod = await import("../src/http-signatures-compat.js");
-    expect(Object.keys(mod).sort()).toEqual(["legacyDaysLeft", "looksLegacy", "looksRfc9421", "verifyRequestCompat"]);
+    const names = Object.keys(mod).sort();
+    // Смысл проверки — не точный перечень, а то, что переходный модуль **не даёт подписывать** прежним профилем:
+    // иначе он продлевал бы жизнь профилю, который снимается. Перечень сверяется на отсутствие всего, что
+    // подписывает; новые имена проверки и настройки добавляться могут (ПД5.1 добавил два), подписывающие — нет.
+    expect(names.filter((n) => /^sign/i.test(n))).toEqual([]);
+    expect(names).toEqual([
+      "DEFAULT_ACCEPT_LEGACY_UNTIL", "legacyDaysLeft", "looksLegacy", "looksRfc9421",
+      "verifyRequestCompat", "verifyRequestCompatAsync",
+    ]);
+    // И каждое имя — либо проверка, либо признак профиля, либо значение настройки.
+    for (const n of names) expect(n).toMatch(/^(verify|looks|legacy|DEFAULT_)/);
   });
 });
