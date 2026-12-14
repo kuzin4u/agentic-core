@@ -1,8 +1,8 @@
 // Сгенерировано scripts/gen-pao.mjs из spec/agent-protocol.yaml — не править вручную (К5).
-// Протокол агентских операций (ПАО) 1.4.0, sha-256 18af743041a1aab5d042b7e256f415901e3c6511e84438a81cd8142b43e836aa
+// Протокол агентских операций (ПАО) 1.5.0, sha-256 96db487c242d09983ed54e54523fe31dbd7a74e8ac9940b71fe967c14a5d0d72
 
-export const PAO_VERSION = "1.4.0";
-export const PAO_SPEC_SHA256 = "18af743041a1aab5d042b7e256f415901e3c6511e84438a81cd8142b43e836aa";
+export const PAO_VERSION = "1.5.0";
+export const PAO_SPEC_SHA256 = "96db487c242d09983ed54e54523fe31dbd7a74e8ac9940b71fe967c14a5d0d72";
 
 export type ErrorCode = "AGENT_UNKNOWN" | "AGENT_SUSPENDED" | "AGENT_KEY_REVOKED" | "SIGNATURE_INVALID" | "MANDATE_NOT_FOUND" | "MANDATE_EXPIRED" | "MANDATE_REVOKED" | "MANDATE_SCOPE" | "PRINCIPAL_SIGNATURE_PENDING" | "LIMIT_EXCEEDED" | "STATE_UNAVAILABLE" | "CONFIRMATION_REQUIRED" | "CREDENTIAL_INVALID" | "CREDENTIALS_FORBIDDEN" | "IDEMPOTENCY_REQUIRED" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "UPSTREAM_UNAVAILABLE" | "REQUEST_INVALID" | "KEY_INVALID";
 
@@ -16,6 +16,7 @@ export interface Error {
 export interface Configuration {
   versions?: Array<string>;
   sunset?: Record<string, string>;
+  /** Открытые ключи Платформы для проверки подписи её ответов и событий (РП26 п. 5, РП92 п. 5, v1.5.0). До 1.5.0 список был пуст и пустота ошибкой не считалась. Ключи ответов и событий — разные: назначение в поле `use`; ключ без `use` или с чужим `use` агент обязан отвергнуть. Неизвестный `kid` — одно перечитывание конфигурации, затем отказ; `REVOKED` — отказ. */
   platform_keys?: Array<Key>;
   algorithms?: Array<"ed25519" | "gost3410-2012-256">;
   endpoints?: Record<string, string>;
@@ -28,6 +29,8 @@ export interface Key {
   valid_from?: string;
   valid_to?: string;
   status: "ACTIVE" | "REVOKED" | "EXPIRED";
+  /** Назначение ключа Платформы (РП26 п. 1, 5; РП92 п. 5, v1.5.0): `response` — подпись ответов, `event` — подпись событий. У ключей агента поле не передаётся. Ключ без `use` или с назначением, не тем, которое проверяется, отвергается — проверять подпись ответа ключом событий и наоборот нельзя. */
+  use?: "response" | "event";
 }
 
 export interface AgentSelf {
@@ -876,6 +879,7 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
       },
       "platform_keys": {
         "type": "array",
+        "description": "Открытые ключи Платформы для проверки подписи её ответов и событий (РП26 п. 5, РП92 п. 5, v1.5.0). До 1.5.0 список был пуст и пустота ошибкой не считалась. Ключи ответов и событий — разные: назначение в поле `use`; ключ без `use` или с чужим `use` агент обязан отвергнуть. Неизвестный `kid` — одно перечитывание конфигурации, затем отказ; `REVOKED` — отказ.",
         "items": {
           "$ref": "#/components/schemas/Key"
         }
@@ -930,6 +934,14 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
           "ACTIVE",
           "REVOKED",
           "EXPIRED"
+        ]
+      },
+      "use": {
+        "type": "string",
+        "description": "Назначение ключа Платформы (РП26 п. 1, 5; РП92 п. 5, v1.5.0): `response` — подпись ответов, `event` — подпись событий. У ключей агента поле не передаётся. Ключ без `use` или с назначением, не тем, которое проверяется, отвергается — проверять подпись ответа ключом событий и наоборот нельзя.",
+        "enum": [
+          "response",
+          "event"
         ]
       }
     }

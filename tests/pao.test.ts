@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { parse as parseYaml } from "yaml";
 import type { AddressInfo } from "node:net";
 import { newEd25519Signer, sha256Hex, signRequest, type Signer } from "../src/index.js";
 import * as core from "../src/index.js";
@@ -38,7 +39,11 @@ describe("ПАО: спецификация и типы", () => {
     const sha = sha256Hex(readFileSync("spec/agent-protocol.yaml"));
     expect(sha).toBe(PAO_SPEC_SHA256);
     expect(readFileSync("spec/SOURCE.md", "utf8")).toContain(sha);
-    expect(PAO_VERSION).toBe("1.4.0");
+    // Версия сверяется с двух сторон: с `info.version` самой копии — чтобы сгенерированная константа не разошлась
+    // с файлом, — и с явным числом, чтобы копия не менялась молча (К5). Кирпич ПД5.1.1: 1.4.0 → 1.5.0 (РП92
+    // Платформы, решение владельца 14.12.2026).
+    expect(PAO_VERSION).toBe(String((parseYaml(readFileSync("spec/agent-protocol.yaml", "utf8")) as { info: { version: string } }).info.version));
+    expect(PAO_VERSION).toBe("1.5.0");
     execFileSync(process.execPath, ["scripts/gen-pao.mjs", "--check"], { stdio: "pipe" });
   });
 
