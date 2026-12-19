@@ -3,7 +3,7 @@ import { instant, units } from "./holds-input.js";
 import type { Money } from "./money.js";
 import type { SqlClient } from "./sql.js";
 
-type AccountRow = { id: string; currency: string; limit_amount: string; committed: string; reserved: string; version: string };
+type AccountRow = { id: string; currency: string; limit_amount: string; committed: string; reserved: string; version: string; source_version: string | null };
 type HoldRow = { seq: string; account: string; ref: string; currency: string; amount: string; committed: string; released: string; state: string; expires_at: string | null };
 
 const UNIQUE_VIOLATION = "23505";
@@ -19,6 +19,7 @@ function int(v: string | number): number {
 
 const toAccount = (r: AccountRow): Account => ({
   id: r.id, currency: r.currency, limit: int(r.limit_amount), committed: int(r.committed), reserved: int(r.reserved), version: int(r.version),
+  source_version: r.source_version === null ? null : int(r.source_version),
 });
 
 const toHold = (r: HoldRow): Hold => ({
@@ -27,6 +28,16 @@ const toHold = (r: HoldRow): Hold => ({
 });
 
 const BIGINT_MAX = 2n ** 63n - 1n;
+
+/** Тот же разбор тега версии, что у HoldLedger: негодное значение — отказ, а не «как будто не передали». Отдельная
+ *  функция, а не импорт, потому что holds.ts её не вывозит наружу; правило одно и то же, и расхождение поймал бы
+ *  общий договор тестов (tests/holds-contract.ts гоняет оба хранилища одними случаями). */
+function pgSourceVersion(opts?: { sourceVersion?: number }): number | null {
+  const v = opts?.sourceVersion;
+  if (v === undefined) return null;
+  if (!Number.isSafeInteger(v) || v < 0) throw new HoldError("BAD_SOURCE_VERSION");
+  return v;
+}
 
 /** Номер строки из id удержания; чужой формат и номер вне bigint — UNKNOWN_HOLD, как у HoldLedger. */
 function seqOf(holdId: string): string {
@@ -44,17 +55,18 @@ function seqOf(holdId: string): string {
 export class PgHoldLedger implements AsyncHoldLedger {
   constructor(private client: SqlClient) {}
 
-  async openAccount(id: string, limit: Money): Promise<Account> {
+  async openAccount(id: string, limit: Money, opts?: { sourceVersion?: number }): Promise<Account> {
     const n = units(limit, 0);
+    const sv = pgSourceVersion(opts);
     for (let i = 0; i < ATTEMPTS; i++) {
       const r = await this.client.query<AccountRow & { created: boolean }>(
         `WITH ins AS (
-           INSERT INTO core_hold_accounts (id, currency, limit_amount) VALUES ($1, $2, $3::bigint)
+           INSERT INTO core_hold_accounts (id, currency, limit_amount, source_version) VALUES ($1, $2, $3::bigint, $4::bigint)
            ON CONFLICT (id) DO NOTHING RETURNING *)
          SELECT *, true AS created FROM ins
          UNION ALL
          SELECT *, false AS created FROM core_hold_accounts WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM ins)`,
-        [id, limit.currency, n],
+        [id, limit.currency, n, sv],
       );
       const row = r.rows[0];
       // пусто — счёт создан одновременным вызовом после снимка оператора; следующая попытка его увидит
@@ -69,19 +81,32 @@ export class PgHoldLedger implements AsyncHoldLedger {
   /** Изменение предела (К20 п. 3): условие «не ниже использованного» и смена предела — в одном UPDATE под блокировкой
    *  строки счёта; одновременный reserve ждёт её и перепроверяет свой остаток по новому пределу. Тот же предел —
    *  оператор ничего не меняет, счёт возвращается чтением (version та же). */
-  async setLimit(id: string, limit: Money): Promise<Account> {
+  async setLimit(id: string, limit: Money, opts?: { sourceVersion?: number }): Promise<Account> {
     const n = units(limit, 0);
+    const sv = pgSourceVersion(opts);
     for (let i = 0; i < ATTEMPTS; i++) {
+      // Условие свежести версии стоит В ТОМ ЖЕ операторе, что и смена предела (К38.2). Отдельным запросом «прочитать
+      // версию, сравнить, затем обновить» гонка возвращается ровно та, против которой кирпич и писался: между чтением
+      // и записью успевает лечь чужая, более новая запись.
+      // `version` растёт только при фактической смене предела — иначе счётчик изменений счёта врал бы о них.
+      // `source_version` сохраняется и когда предел не изменился: см. довод в HoldLedger.setLimit.
       const r = await this.client.query<AccountRow>(
-        `UPDATE core_hold_accounts SET limit_amount = $2::bigint, version = version + 1
-         WHERE id = $1 AND currency = $3 AND committed + reserved <= $2::bigint AND limit_amount <> $2::bigint
-         RETURNING *`,
-        [id, n, limit.currency],
+        `UPDATE core_hold_accounts
+            SET limit_amount = $2::bigint,
+                version = version + CASE WHEN limit_amount <> $2::bigint THEN 1 ELSE 0 END,
+                source_version = COALESCE($4::bigint, source_version)
+          WHERE id = $1 AND currency = $3
+            AND committed + reserved <= $2::bigint
+            AND ($4::bigint IS NULL OR source_version IS NULL OR $4::bigint > source_version)
+            AND (limit_amount <> $2::bigint OR $4::bigint IS NOT NULL)
+          RETURNING *`,
+        [id, n, limit.currency, sv],
       );
       if (r.rows[0]) return toAccount(r.rows[0]);
-      // ничего не изменено: причина — тем же порядком проверок, что у HoldLedger
+      // ничего не изменено: причина — тем же порядком проверок, что у HoldLedger (версия раньше предела)
       const a = await this.account(id);
       if (limit.currency !== a.currency) throw new HoldError("CURRENCY_MISMATCH");
+      if (sv !== null && a.source_version !== null && sv <= a.source_version) throw new HoldError("LIMIT_STALE");
       if (n < a.committed + a.reserved) throw new HoldError("LIMIT_BELOW_USED");
       if (n === a.limit) return a;
     }
