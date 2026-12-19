@@ -130,6 +130,37 @@ describe("состав подписи параметром: строго при 
     expect((await verifyRequestAsync(s, keyAsync, optsAsync([...DEFAULT_COMPONENTS]))).ok).toBe(false);
   });
 
+  it("ПУСТОЙ состав: подпись над пустой основой не принимается (К39.2а, находка ревью чата)", async () => {
+    // Случай подобран так, чтобы его держало ИМЕННО правило, а не побочный барьер. Обращение подписано пустым
+    // составом: `Signature-Input` = `sig1=()`, основа подписи — пустая строка, то есть подпись не связана ни с
+    // методом, ни с путём, ни с телом, ни с заголовками. Требование тоже пустое — значит сверка составов сошлась бы
+    // («пустое равно пустому»), цифровая подпись сошлась бы тоже, и единственное, что отвергает обращение, —
+    // явный запрет пустого состава. Снять его — случай краснеет; это проверено поломкой.
+    const s = signRequest(base(agentHeaders()), signer, []);
+    expect(s.headers["signature-input"]).toContain("sig1=()");
+    expect(verifyRequest(s, keySync, optsSync([])).ok).toBe(false);
+    expect((await verifyRequestAsync(s, keyAsync, optsAsync([]))).ok).toBe(false);
+    // и подпись над пустой основой не годится ни под какое непустое требование
+    expect(verifyRequest(s, keySync, optsSync([...DEFAULT_COMPONENTS])).ok).toBe(false);
+    expect(verifyRequest(s, keySync, optsSync()).ok).toBe(false);
+  });
+
+  it("пустой требуемый состав против обычного обращения — отказ", async () => {
+    const s = signRequest(base(agentHeaders()), signer);
+    expect(verifyRequest(s, keySync, optsSync([])).ok).toBe(false);
+    expect((await verifyRequestAsync(s, keyAsync, optsAsync([]))).ok).toBe(false);
+  });
+
+  it("ПУСТОЙ объявленный состав (`sig1=()`) — отказ, и не по форме разбора", () => {
+    const s = signRequest(base(agentHeaders()), signer);
+    const headers = { ...s.headers, "signature-input": 'sig1=();keyid="k-1";alg="ed25519"' };
+    // Случай стоит ПАРОЙ к предыдущему: пустым может оказаться любая из двух сторон сверки.
+    expect(verifyRequest({ ...s, headers }, keySync, optsSync()).ok).toBe(false);
+    expect(verifyRequest({ ...s, headers }, keySync, optsSync([...DEFAULT_COMPONENTS])).ok).toBe(false);
+    // и при пустом требовании тоже — иначе «пустое равно пустому» дало бы приём
+    expect(verifyRequest({ ...s, headers }, keySync, optsSync([])).ok).toBe(false);
+  });
+
   it("основа подписи у профиля участника строится по его составу — сверка с signatureBase", () => {
     const req = base(participantHeaders());
     const withDigest = { ...req, headers: { ...req.headers, "content-digest": contentDigest(req.body) } };

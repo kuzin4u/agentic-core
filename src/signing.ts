@@ -7,6 +7,14 @@ import { nonceStoreOptions } from "./nonce-options.js";
  *  Алгоритм — атрибут ключа: ed25519 в песочнице; ГОСТ — точка расширения через интерфейс Signer. */
 export const DEFAULT_COMPONENTS = ["@method", "@path", "@query", "content-digest", "x-agent-code", "x-timestamp", "x-nonce"] as const;
 
+/** Разбор объявленного состава из `Signature-Input`. Пустой список даёт ПУСТОЙ массив, а не `[""]` (К39.2а): прежде
+ *  `"".split(" ")` возвращал `[""]`, и `sig1=()` отвергался несовпадением длин — то есть формой соседнего кода, а не
+ *  правилом. Теперь разбор честен, а отказ даёт названное правило в `componentsAccepted`, и его снятие краснеет. */
+function parseComponents(list: string): string[] {
+  const t = list.trim();
+  return t === "" ? [] : t.split(" ").map((x) => x.replace(/"/g, ""));
+}
+
 /** Состав подписи (К30, передача agentic-ps-platform#39). Профиль участника по ПИ-8 отличается от профиля агента ровно
  *  одним компонентом (`x-participant-code` вместо `x-agent-code`), поэтому состав стал ПАРАМЕТРОМ, а не вторым перечнем:
  *  иначе порядок проверок безопасности пришлось бы держать в двух местах — у ядра и у Платформы, — а расхождение двух
@@ -32,9 +40,22 @@ function componentsMatch(declared: readonly string[], required: readonly string[
   return true;
 }
 
-/** Проверка состава по правилу выше: строгая при явном составе, прежняя — при умолчании. */
+/** Проверка состава по правилу выше: строгая при явном составе, прежняя — при умолчании.
+ *
+ *  Пустой состав — отказ НАЗВАННЫМ правилом, а не побочным следствием разбора (находка ревью чата 19.12, К39.2а).
+ *  До этой строки пустой состав тоже не проходил, но держалось это на форме соседнего кода: `"".split(" ")` даёт `[""]`,
+ *  то есть у `sig1=()` объявленный состав получался длины 1 и не сходился с требуемым длины 0. Защита, стоящая не там,
+ *  где правило, исчезает от правки, которая выглядит как исправление: «пустой список → `[]`» в разборе `signature-input`
+ *  открыло бы дыру, не покрасив ни одного теста (класс Р-1730).
+ *  Чем именно опасен пустой состав: `signatureBase(req, [])` возвращает ПУСТУЮ строку, и подпись над ней не связана ни с
+ *  методом, ни с путём, ни с телом, ни с заголовками — принятая однажды, она годилась бы для любого обращения в пределах
+ *  окна времени и свежего nonce. Поэтому fail-closed с обеих сторон: и пустое требование, и пустое объявление. */
 function componentsAccepted(declared: readonly string[], required: readonly string[] | undefined): boolean {
-  if (required !== undefined) return componentsMatch(declared, required);
+  if (declared.length === 0 || declared.some((c) => c === "")) return false;
+  if (required !== undefined) {
+    if (required.length === 0) return false;
+    return componentsMatch(declared, required);
+  }
   for (const need of DEFAULT_COMPONENTS) if (!declared.includes(need)) return false;
   return true;
 }
@@ -111,7 +132,7 @@ export function verifyRequest(
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");
   if (!m || !s) return { ok: false, code: "SIGNATURE_INVALID" };
-  const components = m[1]!.split(" ").map((x) => x.replace(/"/g, ""));
+  const components = parseComponents(m[1]!);
   if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
   if (req.body !== undefined && h["content-digest"] !== contentDigest(req.body)) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
@@ -142,7 +163,7 @@ export async function verifyRequestAsync(
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");
   if (!m || !s) return { ok: false, code: "SIGNATURE_INVALID" };
-  const components = m[1]!.split(" ").map((x) => x.replace(/"/g, ""));
+  const components = parseComponents(m[1]!);
   if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
   if (req.body !== undefined && h["content-digest"] !== contentDigest(req.body)) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
