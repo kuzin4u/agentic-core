@@ -19,11 +19,25 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const BASE_TAG = "v0.14.2";
 const R = (amount: number) => ({ amount, currency: "RUB" });
 
-/** Каталог миграций в редакции тега: содержимое берётся из git, чтобы «прежний выпуск» не был пересказом. */
+/** Каталог миграций в редакции тега: содержимое берётся из git, чтобы «прежний выпуск» не был пересказом.
+ *  Тега нет — тест ПАДАЕТ с объяснением, а не подменяет прежний выпуск текущими файлами: подмена сделала бы
+ *  проверку зелёной и бессмысленной, то есть ровно тем, что эта задача и чинит. В CI теги есть благодаря
+ *  `fetch-depth: 0` у шага выгрузки (без него — «fatal: Not a valid object name v0.14.2:sql», 20.12). */
 function migrationsOfTag(tag: string): string {
   const dir = mkdtempSync(join(tmpdir(), "mig-"));
-  const names = execFileSync("git", ["ls-tree", "--name-only", `${tag}:sql`], { encoding: "utf8" })
+  let listing: string;
+  try {
+    listing = execFileSync("git", ["ls-tree", "--name-only", `${tag}:sql`], { encoding: "utf8" });
+  } catch (e) {
+    throw new Error(
+      `не удалось прочитать sql/ на теге ${tag} из git: ${(e as Error).message}. `
+      + "Нужна полная выгрузка с тегами (в CI — fetch-depth: 0 у actions/checkout). "
+      + "Подменять прежний выпуск текущими файлами нельзя: проверка станет зелёной и перестанет что-либо измерять.",
+    );
+  }
+  const names = listing
     .split("\n").map((s) => s.trim()).filter((s) => /^\d{3}_[a-z0-9_]+\.sql$/.test(s));
+  if (names.length === 0) throw new Error(`на теге ${tag} не найдено ни одной миграции — выгрузка без истории?`);
   for (const name of names) {
     writeFileSync(join(dir, name), execFileSync("git", ["show", `${tag}:sql/${name}`], { encoding: "utf8" }));
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -80,7 +80,11 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL: миграция журнала и �
   });
 
   it("миграции применяются один раз", async () => {
-    expect(await applyMigrations(db)).toEqual(["001_journal.sql", "002_holds.sql", "003_idempotency.sql", "004_nonces.sql"]);
+    // Состав берётся из каталога, а не перечисляется здесь (Р-1730): перечень устаревал при каждой новой
+    // миграции и 20.12 покраснел на добавлении 005 — о дефекте он при этом не сказал ничего.
+    const expected = readdirSync(migrationsDir()).filter((f) => /^\d{3}_[a-z0-9_]+\.sql$/.test(f)).sort();
+    expect(expected.length).toBeGreaterThanOrEqual(4);
+    expect(await applyMigrations(db)).toEqual(expected);
     expect(await applyMigrations(db)).toEqual([]);
     const t = await db.query("SELECT tgname FROM pg_trigger WHERE tgrelid = 'core_journal'::regclass AND NOT tgisinternal ORDER BY tgname");
     expect(t.rows.map((r) => r.tgname)).toEqual(["core_journal_no_truncate", "core_journal_no_update_delete"]);

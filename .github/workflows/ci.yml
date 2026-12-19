@@ -30,6 +30,11 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Вся история и теги: tests/pg-upgrade.test.ts поднимает базу миграциями в редакции ТЕГА v0.14.2 и
+          # берёт их из git, а не переписывает руками. При укороченной выгрузке (по умолчанию — один коммит
+          # без тегов) тест падает с «fatal: Not a valid object name v0.14.2:sql» — так и случилось 20.12.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
