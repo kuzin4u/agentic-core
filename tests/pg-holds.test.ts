@@ -5,6 +5,7 @@ import pg from "pg";
 import { applyMigrations, PgHoldLedger, HoldError } from "../src/index.js";
 import { runHoldVectors, runSetLimitVectors } from "./holds-vectors.js";
 import { barrierClient } from "./pg-barrier.js";
+import { sourceVersionContract } from "./source-version-contract.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const MAX = Number.MAX_SAFE_INTEGER;
@@ -41,6 +42,13 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL: векторы holds_set_limit (К20
   it("PgHoldLedger проходит holds_set_limit, как HoldLedger", async () => {
     await runSetLimitVectors(new PgHoldLedger(ctx.db));
   });
+});
+
+// Тот же договор версии источника, что у памяти (К38.3): случаи обязаны дать те же исходы на PG. Два исполнения
+// кода безопасности, разошедшиеся в поведении, сами не краснеют — поэтому договор один на всех.
+describe.skipIf(!DATABASE_URL)("PostgreSQL: setLimit с версией источника (К30)", () => {
+  const ctx = schema("sv");
+  sourceVersionContract(() => new PgHoldLedger(ctx.db), "pg");
 });
 
 describe.skipIf(!DATABASE_URL)("PostgreSQL: удержания", () => {
