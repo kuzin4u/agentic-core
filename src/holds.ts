@@ -19,10 +19,27 @@ export interface Hold {
   expires_at: number | null; // epoch ms
 }
 
-export interface Account { id: string; currency: CurrencyCode; limit: number; committed: number; reserved: number; version: number; }
+/** `version` — счётчик изменений САМОГО счёта (растёт на резерве, закреплении, освобождении), к версии записи
+ *  источника отношения не имеет. Версия записи лимита клиента в банке — `source_version`, отдельным полем (К30,
+ *  кирпич К38.1): переиспользовать `version` нельзя именно потому, что он меняется без участия банка. */
+export interface Account {
+  id: string; currency: CurrencyCode; limit: number; committed: number; reserved: number; version: number;
+  /** Версия записи источника, по которой предел выставлен последний раз; `null` — предел выставлялся без версии. */
+  source_version: number | null;
+}
 
 export class HoldError extends Error {
-  constructor(public code: "INSUFFICIENT" | "UNKNOWN_ACCOUNT" | "UNKNOWN_HOLD" | "BAD_AMOUNT" | "BAD_STATE" | "REF_CONFLICT" | "CURRENCY_MISMATCH" | "ACCOUNT_CONFLICT" | "BAD_CURRENCY" | "LIMIT_BELOW_USED", msg?: string) { super(msg ?? code); }
+  constructor(public code: "INSUFFICIENT" | "UNKNOWN_ACCOUNT" | "UNKNOWN_HOLD" | "BAD_AMOUNT" | "BAD_STATE" | "REF_CONFLICT" | "CURRENCY_MISMATCH" | "ACCOUNT_CONFLICT" | "BAD_CURRENCY" | "LIMIT_BELOW_USED" | "LIMIT_STALE" | "BAD_SOURCE_VERSION", msg?: string) { super(msg ?? code); }
+}
+
+/** Разбор необязательного тега версии источника. Негодное значение — отказ, а не тихое «как будто не передали»
+ *  (fail-closed): дробное, отрицательное или NaN значение означает, что вызывающий ошибся, и принимать такую запись
+ *  опаснее, чем отвергнуть. Версия 0 допустима — это первая запись источника. */
+function sourceVersion(opts?: { sourceVersion?: number }): number | null {
+  const v = opts?.sourceVersion;
+  if (v === undefined) return null;
+  if (!Number.isSafeInteger(v) || v < 0) throw new HoldError("BAD_SOURCE_VERSION");
+  return v;
 }
 
 export class HoldLedger {
@@ -33,26 +50,41 @@ export class HoldLedger {
 
   /** Открытие счёта. Повтор с тем же лимитом и валютой — прежний счёт без изменений; иначе ACCOUNT_CONFLICT (К9 п. 6).
    *  После setLimit сверяется с текущим пределом (К20 п. 3). */
-  openAccount(id: string, limit: Money): Account {
+  openAccount(id: string, limit: Money, opts?: { sourceVersion?: number }): Account {
     const n = units(limit, 0);
+    const sv = sourceVersion(opts);
     const prev = this.accounts.get(id);
     if (prev) {
       if (prev.limit !== n || prev.currency !== limit.currency) throw new HoldError("ACCOUNT_CONFLICT");
       return { ...prev };
     }
-    const a = { id, currency: limit.currency, limit: n, committed: 0, reserved: 0, version: 0 };
+    const a = { id, currency: limit.currency, limit: n, committed: 0, reserved: 0, version: 0, source_version: sv };
     this.accounts.set(id, a);
     return { ...a };
   }
 
   /** Изменение предела открытого счёта (К20 п. 3). Тот же предел — счёт без изменений; ниже committed + reserved —
-   *  LIMIT_BELOW_USED, ровно до использованного можно. Удержания не меняются. */
-  setLimit(id: string, limit: Money): Account {
+   *  LIMIT_BELOW_USED, ровно до использованного можно. Удержания не меняются.
+   *
+   *  `opts.sourceVersion` — версия записи лимита клиента в банке (К30, кирпич К38.1; передача agentic-ps-platform#38).
+   *  Зачем: запись лимита подписана и несёт версию (РП45 п. 1 платформы). Экземпляр, прочитавший версию v2 до фиксации
+   *  v3, мог вызвать setLimit(v2) ПОСЛЕ setLimit(v3) другого экземпляра, и после СУЖЕНИЯ v3 одно решение проходило
+   *  сверх суженного лимита клиента. Теперь запись с версией не новее сохранённой отвергается кодом LIMIT_STALE, и
+   *  предел не меняется.
+   *  Порядок проверок: версия СНАЧАЛА, предел потом — иначе устаревшая запись успевала бы получить отказ
+   *  LIMIT_BELOW_USED и выглядеть как «не прошло по сумме», скрывая настоящую причину.
+   *  `source_version` сохраняется у КАЖДОЙ принятой записи, в том числе когда предел не изменился (нюанс ревью чата
+   *  19.12): иначе «тот же предел, версия 5» оставила бы сохранённой версию 3, и пришедшая следом версия 4 прошла бы
+   *  как новая. Без довода — поведение v0.14.2: предел меняется, сохранённая версия не трогается. */
+  setLimit(id: string, limit: Money, opts?: { sourceVersion?: number }): Account {
     const n = units(limit, 0);
+    const sv = sourceVersion(opts);
     const a = this.acc(id);
     if (limit.currency !== a.currency) throw new HoldError("CURRENCY_MISMATCH");
+    if (sv !== null && a.source_version !== null && sv <= a.source_version) throw new HoldError("LIMIT_STALE");
     if (n < a.committed + a.reserved) throw new HoldError("LIMIT_BELOW_USED");
     if (n !== a.limit) { a.limit = n; a.version++; }
+    if (sv !== null) a.source_version = sv;
     return { ...a };
   }
 
@@ -127,8 +159,8 @@ export class HoldLedger {
 
 /** Удержания с асинхронным хранилищем (К6 п. 4, п. 10): те же операции, коды ошибок и векторы, что у HoldLedger. */
 export interface AsyncHoldLedger {
-  openAccount(id: string, limit: Money): Promise<Account>;
-  setLimit(id: string, limit: Money): Promise<Account>;
+  openAccount(id: string, limit: Money, opts?: { sourceVersion?: number }): Promise<Account>;
+  setLimit(id: string, limit: Money, opts?: { sourceVersion?: number }): Promise<Account>;
   available(id: string): Promise<Money>;
   account(id: string): Promise<Account>;
   reserve(account: string, amount: Money, ref: string, expires_at?: number | null): Promise<Hold>;
@@ -141,8 +173,13 @@ export interface AsyncHoldLedger {
 /** HoldLedger за асинхронным интерфейсом — для тестов потребителей без базы. */
 export class AsyncMemoryHoldLedger implements AsyncHoldLedger {
   constructor(private ledger = new HoldLedger()) {}
-  async openAccount(id: string, limit: Money) { return this.ledger.openAccount(id, limit); }
-  async setLimit(id: string, limit: Money) { return this.ledger.setLimit(id, limit); }
+  // opts передаётся дальше явно. Обёртка, принимающая меньше доводов, чем интерфейс, — законный TypeScript: при
+  // добавлении `opts` в К38.1 типы промолчали, и версия источника тихо терялась бы у всех, кто ходит через
+  // асинхронную память (а это тесты потребителей — платформы и агента). Ровно тот класс, против которого весь этот
+  // кирпич: мера, по результату неотличимая от неисполненной, и ничего не краснеет. Договор тестов гоняет оба
+  // хранилища одними случаями — поэтому потеря теперь видна.
+  async openAccount(id: string, limit: Money, opts?: { sourceVersion?: number }) { return this.ledger.openAccount(id, limit, opts); }
+  async setLimit(id: string, limit: Money, opts?: { sourceVersion?: number }) { return this.ledger.setLimit(id, limit, opts); }
   async available(id: string) { return this.ledger.available(id); }
   async account(id: string) { return this.ledger.account(id); }
   async reserve(account: string, amount: Money, ref: string, expires_at: number | null = null) { return this.ledger.reserve(account, amount, ref, expires_at); }
