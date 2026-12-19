@@ -7,9 +7,6 @@ CREATE TABLE core_hold_accounts (
   committed    bigint NOT NULL DEFAULT 0 CHECK (committed >= 0),
   reserved     bigint NOT NULL DEFAULT 0 CHECK (reserved >= 0),
   version      bigint NOT NULL DEFAULT 0,
-  -- Версия записи источника (К30, К38.2): по какой подписанной записи лимита выставлен предел. NULL — предел
-  -- выставлялся без версии (поведение до v0.15.0). К `version` отношения не имеет: тот растёт на резервах.
-  source_version bigint CHECK (source_version IS NULL OR source_version >= 0),
   CHECK (committed + reserved <= limit_amount)
 );
 
