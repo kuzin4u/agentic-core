@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "canonical": [
     {
       "input": {
@@ -1120,6 +1120,487 @@
       }
     }
   ],
+  "http_signature": {
+    "key": {
+      "alg": "ed25519",
+      "kid": "k-vec",
+      "public_key_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "private_seed_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "why": "стендовый ключ из постоянного зерна RFC 8032 §7.1 (тест 1); боевых ключей в векторах нет"
+    },
+    "default_components": [
+      "@method",
+      "@path",
+      "@query",
+      "content-digest",
+      "x-agent-code",
+      "x-timestamp",
+      "x-nonce"
+    ],
+    "cases": [
+      {
+        "name": "agent_ok",
+        "why": "профиль агента, требование не задано — умолчание DEFAULT_COMPONENTS",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "cyHZNus2GhcGOGZxUO5ly6ohNzI0tZAPtaTt3Ud+c0pDbfqRRZWCmmbOI+RNVM7IrigS4ydYl82/hDseJ9S9Bg==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": true,
+          "kid": "k-vec"
+        }
+      },
+      {
+        "name": "participant_ok_explicit",
+        "why": "профиль участника ПИ-8: принимается только при явно заданном составе",
+        "request": {
+          "method": "POST",
+          "path": "/v1/participants/notify",
+          "query": "",
+          "body": "{\"event\":\"MANDATE_REVOKED\"}",
+          "headers": {
+            "x-participant-code": "bank:test",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-2",
+            "content-digest": "sha-256=:45zzLrofF81W0t5+8DXjRcBDyoVWMW/oH2ZerI3QTnQ=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-participant-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-participant-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/participants/notify\n\"@query\": ?\n\"content-digest\": sha-256=:45zzLrofF81W0t5+8DXjRcBDyoVWMW/oH2ZerI3QTnQ=:\n\"x-participant-code\": bank:test\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-2",
+        "signature": "GFLu4wWpZ4ELIgOoe4PI11xrtntzTNinJMNnS7ytl/t4U0iFs/CPrAzMvkZOmJao9clIODmu4B6RR/HQg5yBBw==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-participant-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": true,
+          "kid": "k-vec"
+        }
+      },
+      {
+        "name": "participant_rejected_by_default",
+        "why": "тот же запрос без явного состава: умолчание требует x-agent-code",
+        "request": {
+          "method": "POST",
+          "path": "/v1/participants/notify",
+          "query": "",
+          "body": "{\"event\":\"MANDATE_REVOKED\"}",
+          "headers": {
+            "x-participant-code": "bank:test",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-2",
+            "content-digest": "sha-256=:45zzLrofF81W0t5+8DXjRcBDyoVWMW/oH2ZerI3QTnQ=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-participant-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/participants/notify\n\"@query\": ?\n\"content-digest\": sha-256=:45zzLrofF81W0t5+8DXjRcBDyoVWMW/oH2ZerI3QTnQ=:\n\"x-participant-code\": bank:test\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-2",
+        "signature": "GFLu4wWpZ4ELIgOoe4PI11xrtntzTNinJMNnS7ytl/t4U0iFs/CPrAzMvkZOmJao9clIODmu4B6RR/HQg5yBBw==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-participant-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "extra_component_strict",
+        "why": "явный состав — ровно: лишний компонент отвергается",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "x-extra": "v",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce",
+          "x-extra"
+        ],
+        "verify_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1\n\"x-extra\": v",
+        "signature": "VmxB9yEaggwcMn6j5Sa7+f/wqJGzttPfDMv7OopBr2G0hMu0viCrp3babtY3DreGctbDXsZwX3mFV2FtdtnvCw==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\" \"x-extra\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "extra_component_default_ok",
+        "why": "при умолчании лишний компонент допускается — поведение v0.14.2 сохранено",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "x-extra": "v",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce",
+          "x-extra"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1\n\"x-extra\": v",
+        "signature": "VmxB9yEaggwcMn6j5Sa7+f/wqJGzttPfDMv7OopBr2G0hMu0viCrp3babtY3DreGctbDXsZwX3mFV2FtdtnvCw==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\" \"x-extra\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": true,
+          "kid": "k-vec"
+        }
+      },
+      {
+        "name": "duplicate_component_strict",
+        "why": "повтор компонента при явном составе — отказ",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "signature_base": "\"@method\": POST\n\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "/TJozFpat4/39v7wV+9fr9rsntkXaJbruEop/G6VTggfbJ21tkJftQG+UJWksza5rnMKfGl0MFFFD9y3hFcRCw==",
+        "signature_input": "sig1=(\"@method\" \"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "reordered_strict",
+        "why": "перестановка при явном составе — отказ, хотя множество то же",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@path",
+          "@method",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "signature_base": "\"@path\": /v1/authorize\n\"@method\": POST\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "niXMPZslzXF6o8Tk6mhmx+a97QLrlIs3mAVk6RwFAIjqFI0SUZmvV1LjcBUkUSsEEYlZXrn7lhXKmYGn/IhOCw==",
+        "signature_input": "sig1=(\"@path\" \"@method\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "missing_component",
+        "why": "недостача компонента — отказ и при умолчании",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "10ai0g7z+i27J+obVLhvL3dtq63VQRg2YT/omktB+nVt2envrfK/g3UkuAOYm07InWzh/iFR1De0zI2gt2nzDA==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "empty_components",
+        "why": "пустой состав: основа пуста, подпись не связана ни с чем — fail-closed с обеих сторон (К39.2а)",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [],
+        "verify_components": [],
+        "signature_base": "",
+        "signature": "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==",
+        "signature_input": "sig1=();keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "digest_mismatch",
+        "why": "тело подменено ПОСЛЕ подписи: проверять с body_override вместо request.body. Подпись при этом верна — отказ обязан прийти именно на content-digest, а не на разборе подписи",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "cyHZNus2GhcGOGZxUO5ly6ohNzI0tZAPtaTt3Ud+c0pDbfqRRZWCmmbOI+RNVM7IrigS4ydYl82/hDseJ9S9Bg==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        },
+        "body_override": "{\"amount\":1,\"currency\":\"RUB\"}"
+      },
+      {
+        "name": "outside_window",
+        "why": "метка времени вне окна skew_sec",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "cyHZNus2GhcGOGZxUO5ly6ohNzI0tZAPtaTt3Ud+c0pDbfqRRZWCmmbOI+RNVM7IrigS4ydYl82/hDseJ9S9Bg==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791452472000,
+        "skew_sec": 300,
+        "seen_nonce": false,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      },
+      {
+        "name": "replayed_nonce",
+        "why": "nonce уже видели — повтор отвергается",
+        "request": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "query": "a=1",
+          "body": "{\"amount\":189000,\"currency\":\"RUB\"}",
+          "headers": {
+            "x-agent-code": "nspk:agent:buyref-01:v3",
+            "x-timestamp": "2026-10-08T08:41:12Z",
+            "x-nonce": "n-vec-1",
+            "content-digest": "sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:"
+          }
+        },
+        "sign_components": [
+          "@method",
+          "@path",
+          "@query",
+          "content-digest",
+          "x-agent-code",
+          "x-timestamp",
+          "x-nonce"
+        ],
+        "verify_components": null,
+        "signature_base": "\"@method\": POST\n\"@path\": /v1/authorize\n\"@query\": ?a=1\n\"content-digest\": sha-256=:RmeOmPuJsQuVrBluM2wpCUgPxiLqQV5qxT6BG86d7fE=:\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"x-timestamp\": 2026-10-08T08:41:12Z\n\"x-nonce\": n-vec-1",
+        "signature": "cyHZNus2GhcGOGZxUO5ly6ohNzI0tZAPtaTt3Ud+c0pDbfqRRZWCmmbOI+RNVM7IrigS4ydYl82/hDseJ9S9Bg==",
+        "signature_input": "sig1=(\"@method\" \"@path\" \"@query\" \"content-digest\" \"x-agent-code\" \"x-timestamp\" \"x-nonce\");keyid=\"k-vec\";alg=\"ed25519\"",
+        "now_ms": 1791448872000,
+        "skew_sec": 300,
+        "seen_nonce": true,
+        "expect": {
+          "ok": false,
+          "code": "SIGNATURE_INVALID"
+        }
+      }
+    ]
+  },
   "ed25519_weak_keys": [
     {
       "point": "0100000000000000000000000000000000000000000000000000000000000000",

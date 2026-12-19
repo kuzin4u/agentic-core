@@ -1,5 +1,5 @@
 // Генератор тестовых векторов. Запускать после изменения алгоритмов: node vectors/gen.mjs
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign as cSign } from "node:crypto";
 import { writeFileSync } from "node:fs";
 const canon = (v) => v === null || typeof v !== "object" ? JSON.stringify(v) : Array.isArray(v) ? "[" + v.map(canon).join(",") + "]" : "{" + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}";
 const sha = (s) => createHash("sha256").update(s).digest("hex");
@@ -120,7 +120,92 @@ const ed25519_weak_keys = [
   { point: "03" + "00".repeat(31), weak: false, why: "valid: y = 3, каноническая запись" },
   { point: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", weak: false, why: "valid: RFC 8032 §7.1, тест 1" },
 ];
-const out = JSON.stringify({ version: 2, canonical, journal, journal_chain_genesis, money, holds, holds_set_limit, ed25519_weak_keys }, null, 2);
+// ── Подпись HTTP-обращений (К30; передача agentic-ps-platform#39) ───────────────────────────────────────────────────
+// Зачем раздел нужен: потребителю (платформе — профиль участника по ПИ-8) нечем было сверить СВОЮ проверку подписи с
+// ядром. Векторы RFC 9421 в ядре есть (tests/http-signatures-vectors.test.ts, эталоны приложения B), но они внутри и
+// проверяют ядро против RFC, а не чужую реализацию против ядра.
+// Как и весь файл, раздел считается ЗДЕСЬ, своей реализацией, а не вызовом src: вектор, посчитанный тем же кодом,
+// который он проверяет, не доказывает ничего.
+// Ключ — стендовый, выведен из постоянного зерна (RFC 8032 §7.1, тест 1): ни один боевой ключ сюда не попадает.
+const SEED_HEX = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+const pkcs8 = Buffer.from("302e020100300506032b657004220420" + SEED_HEX, "hex");
+const sigKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+const pubRaw = createPublicKey(sigKey).export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+const digestOf = (body) => "sha-256=:" + createHash("sha256").update(body).digest("base64") + ":";
+/** Основа подписи — независимая запись правила: по объявленному составу, по одной строке на компонент. */
+const baseOf = (req, components) => {
+  const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return components.map((c) => {
+    if (c === "@method") return `"@method": ${req.method.toUpperCase()}`;
+    if (c === "@path") return `"@path": ${req.path}`;
+    if (c === "@query") return `"@query": ?${req.query ?? ""}`;
+    if (h[c] === undefined) throw new Error(`вектор: компонент ${c} объявлен, а заголовка нет`);
+    return `"${c}": ${h[c]}`;
+  }).join("\n");
+};
+const AGENT_COMPONENTS = ["@method", "@path", "@query", "content-digest", "x-agent-code", "x-timestamp", "x-nonce"];
+const PARTICIPANT_COMPONENTS = ["@method", "@path", "@query", "content-digest", "x-participant-code", "x-timestamp", "x-nonce"];
+const SIG_AT = "2026-10-08T08:41:12Z";
+const SIG_NOW = Date.parse(SIG_AT);
+/** Шаг вектора: подписать профилем `sign_components`, проверить требованием `verify_components`, ждать `expect`. */
+const sigCase = ({ name, req, sign_components, verify_components, expect: exp, now = SIG_NOW, skew_sec = 300, seen_nonce = false, body_override, why }) => {
+  const headers = { ...req.headers, "content-digest": digestOf(req.body) };
+  const withDigest = { ...req, headers };
+  const base = baseOf(withDigest, sign_components);
+  const signature = cSign(null, Buffer.from(base), sigKey).toString("base64");
+  return {
+    name, why,
+    request: { method: withDigest.method, path: withDigest.path, query: withDigest.query ?? "", body: withDigest.body, headers },
+    sign_components, verify_components, signature_base: base, signature,
+    signature_input: `sig1=(${sign_components.map((c) => `"${c}"`).join(" ")});keyid="k-vec";alg="ed25519"`,
+    now_ms: now, skew_sec, seen_nonce, expect: exp,
+    ...(body_override !== undefined ? { body_override } : {}),
+  };
+};
+const agentReq = (extra = {}) => ({
+  method: "POST", path: "/v1/authorize", query: "a=1", body: '{"amount":189000,"currency":"RUB"}',
+  headers: { "x-agent-code": "nspk:agent:buyref-01:v3", "x-timestamp": SIG_AT, "x-nonce": "n-vec-1", ...extra },
+});
+const participantReq = (extra = {}) => ({
+  method: "POST", path: "/v1/participants/notify", query: "", body: '{"event":"MANDATE_REVOKED"}',
+  headers: { "x-participant-code": "bank:test", "x-timestamp": SIG_AT, "x-nonce": "n-vec-2", ...extra },
+});
+const http_signature = {
+  key: {
+    alg: "ed25519", kid: "k-vec", public_key_hex: pubRaw, private_seed_hex: SEED_HEX,
+    why: "стендовый ключ из постоянного зерна RFC 8032 §7.1 (тест 1); боевых ключей в векторах нет",
+  },
+  default_components: AGENT_COMPONENTS,
+  cases: [
+    sigCase({ name: "agent_ok", req: agentReq(), sign_components: AGENT_COMPONENTS, verify_components: null, expect: { ok: true, kid: "k-vec" },
+      why: "профиль агента, требование не задано — умолчание DEFAULT_COMPONENTS" }),
+    sigCase({ name: "participant_ok_explicit", req: participantReq(), sign_components: PARTICIPANT_COMPONENTS, verify_components: PARTICIPANT_COMPONENTS,
+      expect: { ok: true, kid: "k-vec" }, why: "профиль участника ПИ-8: принимается только при явно заданном составе" }),
+    sigCase({ name: "participant_rejected_by_default", req: participantReq(), sign_components: PARTICIPANT_COMPONENTS, verify_components: null,
+      expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "тот же запрос без явного состава: умолчание требует x-agent-code" }),
+    sigCase({ name: "extra_component_strict", req: agentReq({ "x-extra": "v" }), sign_components: [...AGENT_COMPONENTS, "x-extra"],
+      verify_components: AGENT_COMPONENTS, expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "явный состав — ровно: лишний компонент отвергается" }),
+    sigCase({ name: "extra_component_default_ok", req: agentReq({ "x-extra": "v" }), sign_components: [...AGENT_COMPONENTS, "x-extra"],
+      verify_components: null, expect: { ok: true, kid: "k-vec" }, why: "при умолчании лишний компонент допускается — поведение v0.14.2 сохранено" }),
+    sigCase({ name: "duplicate_component_strict", req: agentReq(), sign_components: ["@method", ...AGENT_COMPONENTS], verify_components: AGENT_COMPONENTS,
+      expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "повтор компонента при явном составе — отказ" }),
+    sigCase({ name: "reordered_strict", req: agentReq(),
+      sign_components: ["@path", "@method", "@query", "content-digest", "x-agent-code", "x-timestamp", "x-nonce"],
+      verify_components: AGENT_COMPONENTS, expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "перестановка при явном составе — отказ, хотя множество то же" }),
+    sigCase({ name: "missing_component", req: agentReq(), sign_components: ["@method", "@path", "@query", "content-digest", "x-timestamp", "x-nonce"],
+      verify_components: null, expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "недостача компонента — отказ и при умолчании" }),
+    sigCase({ name: "empty_components", req: agentReq(), sign_components: [], verify_components: [], expect: { ok: false, code: "SIGNATURE_INVALID" },
+      why: "пустой состав: основа пуста, подпись не связана ни с чем — fail-closed с обеих сторон (К39.2а)" }),
+    sigCase({ name: "digest_mismatch", req: agentReq(), sign_components: AGENT_COMPONENTS, verify_components: null, expect: { ok: false, code: "SIGNATURE_INVALID" },
+      body_override: '{"amount":1,"currency":"RUB"}',
+      why: "тело подменено ПОСЛЕ подписи: проверять с body_override вместо request.body. Подпись при этом верна — отказ обязан прийти именно на content-digest, а не на разборе подписи" }),
+    sigCase({ name: "outside_window", req: agentReq(), sign_components: AGENT_COMPONENTS, verify_components: null, now: SIG_NOW + 3_600_000,
+      expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "метка времени вне окна skew_sec" }),
+    sigCase({ name: "replayed_nonce", req: agentReq(), sign_components: AGENT_COMPONENTS, verify_components: null, seen_nonce: true,
+      expect: { ok: false, code: "SIGNATURE_INVALID" }, why: "nonce уже видели — повтор отвергается" }),
+  ],
+};
+const out = JSON.stringify({ version: 3, canonical, journal, journal_chain_genesis, money, holds, holds_set_limit, http_signature, ed25519_weak_keys }, null, 2);
 // Число 15–19 цифр, проходящее проверку Луна, сканер ключей и реквизитов примет за номер карты — такие векторы не пишем.
 // Шаблон — как DIGITS в .claude/hooks/guard.py: отдельно стоящее число, допускаются пробел и дефис между цифрами.
 const luhn = (s) => [...s].reverse().reduce((a, c, i) => { let d = +c; if (i % 2) { d *= 2; if (d > 9) d -= 9; } return a + d; }, 0) % 10 === 0;

@@ -7,7 +7,10 @@ import type { AsyncHoldLedger, HoldError } from "../src/index.js";
 const V = JSON.parse(readFileSync("vectors/vectors.json", "utf8"));
 
 /** Разделы векторов, которые знает прогон ядра; новый раздел без прогона — красный тест (core.test.ts). */
-export const VECTOR_SECTIONS = ["version", "canonical", "journal", "journal_chain_genesis", "money", "holds", "holds_set_limit", "ed25519_weak_keys"];
+// Порядок и состав — как в vectors/gen.mjs. Новый раздел обязан быть и здесь, и в прогоне: белый список нужен
+// ровно затем, чтобы раздел нельзя было добавить, не прогнав его (К30, кирпич К39.4 добавил `http_signature` —
+// прогон в tests/http-signature-vectors.test.ts).
+export const VECTOR_SECTIONS = ["version", "canonical", "journal", "journal_chain_genesis", "money", "holds", "holds_set_limit", "http_signature", "ed25519_weak_keys"];
 
 type Step = { op: [string, ...any[]]; error?: string; available: unknown; account?: Record<string, number> };
 
