@@ -7,6 +7,38 @@ import { nonceStoreOptions } from "./nonce-options.js";
  *  Алгоритм — атрибут ключа: ed25519 в песочнице; ГОСТ — точка расширения через интерфейс Signer. */
 export const DEFAULT_COMPONENTS = ["@method", "@path", "@query", "content-digest", "x-agent-code", "x-timestamp", "x-nonce"] as const;
 
+/** Состав подписи (К30, передача agentic-ps-platform#39). Профиль участника по ПИ-8 отличается от профиля агента ровно
+ *  одним компонентом (`x-participant-code` вместо `x-agent-code`), поэтому состав стал ПАРАМЕТРОМ, а не вторым перечнем:
+ *  иначе порядок проверок безопасности пришлось бы держать в двух местах — у ядра и у Платформы, — а расхождение двух
+ *  копий такого кода не краснеет (тот же класс, что расхождения Платформы № 105–143).
+ *
+ *  Строгость — ТОЛЬКО при явно переданном составе (решение чата (РП83) 19.12.2026, развилка 1 канала `agentic-core#62`):
+ *    • `opts.components` ПЕРЕДАН  → объявленная последовательность обязана совпасть с требуемой: ни лишних, ни повторов,
+ *      ни перестановки. Так Платформа получает «ровно профиль участника»;
+ *    • `opts.components` НЕ передан → поведение v0.14.2 без изменений: каждый из `DEFAULT_COMPONENTS` обязан быть
+ *      объявлен, лишние допускаются.
+ *  Почему умолчание не ужесточено, хотя соблазн был (и я предлагал обратное): смену умолчания не проверяет ни один вызов
+ *  внутри ядра — ни `src/pao/client.ts`, ни `src/http-signatures-compat.ts` состав явно не передают, — поэтому краснеть
+ *  она начала бы у потребителей, которых из этого канала не видно. Это ломающее изменение, ему место в своём решении с
+ *  разделом «Переход», а не в выпуске «добавили API».
+ *
+ *  Чем лишний компонент НЕ является: дырой подделки. Основа подписи считается ПО ОБЪЯВЛЕННОМУ составу (`signatureBase`),
+ *  поэтому обе стороны считают одно и то же, а компонент, которого нет в заголовках, роняет построение основы и даёт
+ *  `SIGNATURE_INVALID`. Строгость нужна не против подделки, а чтобы проверяющий знал, что именно подписано: при профиле
+ *  участника «ровно» — это условие самой Платформы. */
+function componentsMatch(declared: readonly string[], required: readonly string[]): boolean {
+  if (declared.length !== required.length) return false;
+  for (let i = 0; i < required.length; i++) if (declared[i] !== required[i]) return false;
+  return true;
+}
+
+/** Проверка состава по правилу выше: строгая при явном составе, прежняя — при умолчании. */
+function componentsAccepted(declared: readonly string[], required: readonly string[] | undefined): boolean {
+  if (required !== undefined) return componentsMatch(declared, required);
+  for (const need of DEFAULT_COMPONENTS) if (!declared.includes(need)) return false;
+  return true;
+}
+
 /** Тело — строка (digest от её UTF-8) или байты как пришли (К22): тело не в UTF-8 проверяется только по байтам. */
 export interface HttpLike { method: string; path: string; query?: string; headers: Record<string, string>; body?: string | Uint8Array; }
 
@@ -73,14 +105,14 @@ export type VerifyResult = { ok: true; kid: string } | { ok: false; code: "SIGNA
 export function verifyRequest(
   req: HttpLike,
   lookupKey: (kid: string) => { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" } | undefined,
-  opts: { now: number; skewSec: number; seenNonce: (n: string) => boolean; verifier?: Verifier },
+  opts: { now: number; skewSec: number; seenNonce: (n: string) => boolean; verifier?: Verifier; components?: readonly string[] },
 ): VerifyResult {
   const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");
   if (!m || !s) return { ok: false, code: "SIGNATURE_INVALID" };
   const components = m[1]!.split(" ").map((x) => x.replace(/"/g, ""));
-  for (const req_c of DEFAULT_COMPONENTS) if (!components.includes(req_c)) return { ok: false, code: "SIGNATURE_INVALID" };
+  if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
   if (req.body !== undefined && h["content-digest"] !== contentDigest(req.body)) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
   if (!Number.isFinite(ts) || Math.abs(opts.now - ts) > opts.skewSec * 1000) return { ok: false, code: "SIGNATURE_INVALID" };
@@ -96,20 +128,22 @@ export function verifyRequest(
 
 type KeyRecord = { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" };
 
-/** Как verifyRequest, но nonce и ключ — из асинхронных хранилищ (К6 п. 13). nonce проверяется последним, после подписи:
+/** Как verifyRequest, но nonce и ключ — из асинхронных хранилищ (К6 п. 13). `opts.components` — требуемый состав
+ *  подписи, ТОЧНО (К30); умолчание `DEFAULT_COMPONENTS` — профиль агента, для него поведение не меняется.
+ *  nonce проверяется последним, после подписи:
  *  в хранилище попадают только nonce подписанных обращений. Отличие кодов от verifyRequest: повтор nonce с отозванным
  *  ключом — AGENT_KEY_REVOKED, а не SIGNATURE_INVALID. */
 export async function verifyRequestAsync(
   req: HttpLike,
   lookupKey: (kid: string) => KeyRecord | undefined | Promise<KeyRecord | undefined>,
-  opts: { now: number; skewSec: number; seenNonce: (n: string) => Promise<boolean>; verifier?: Verifier },
+  opts: { now: number; skewSec: number; seenNonce: (n: string) => Promise<boolean>; verifier?: Verifier; components?: readonly string[] },
 ): Promise<VerifyResult> {
   const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");
   if (!m || !s) return { ok: false, code: "SIGNATURE_INVALID" };
   const components = m[1]!.split(" ").map((x) => x.replace(/"/g, ""));
-  for (const req_c of DEFAULT_COMPONENTS) if (!components.includes(req_c)) return { ok: false, code: "SIGNATURE_INVALID" };
+  if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
   if (req.body !== undefined && h["content-digest"] !== contentDigest(req.body)) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
   if (!Number.isFinite(ts) || Math.abs(opts.now - ts) > opts.skewSec * 1000) return { ok: false, code: "SIGNATURE_INVALID" };
