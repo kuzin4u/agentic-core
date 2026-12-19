@@ -20,8 +20,10 @@ export async function runSection(L: AsyncHoldLedger, steps: Step[], account: str
     const [op, ...args] = step.op;
     const where = JSON.stringify(step.op);
     try {
-      if (op === "open") await L.openAccount(args[0], args[1]);
-      else if (op === "setLimit") await L.setLimit(args[0], args[1]);
+      // Третий довод шага — `opts` (К38.4): { sourceVersion }. Передаётся дальше ЯВНО; обёртка, которая его
+      // проглатывает, типами не ловится — так версия источника однажды уже терялась молча (К38.1).
+      if (op === "open") await L.openAccount(args[0], args[1], args[2]);
+      else if (op === "setLimit") await L.setLimit(args[0], args[1], args[2]);
       else if (op === "reserve") ids[args[2]] = (await L.reserve(args[0], args[1], args[2], args[3] ?? null)).id;
       else if (op === "commit") await L.commit(ids[args[0]]!, args[1], args[2] ?? false);
       else if (op === "release") await L.release(ids[args[0]]!);

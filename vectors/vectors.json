@@ -1118,6 +1118,274 @@
         "reserved": 0,
         "version": 6
       }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 30000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 4
+        }
+      ],
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 4
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 90000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 3
+        }
+      ],
+      "error": "LIMIT_STALE",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 4
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 90000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 4
+        }
+      ],
+      "error": "LIMIT_STALE",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 4
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 30000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 6
+        }
+      ],
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 50000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 5
+        }
+      ],
+      "error": "LIMIT_STALE",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 0,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 2
+        }
+      ],
+      "error": "LIMIT_STALE",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 40000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": -1
+        }
+      ],
+      "error": "BAD_SOURCE_VERSION",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 40000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 1.5
+        }
+      ],
+      "error": "BAD_SOURCE_VERSION",
+      "available": {
+        "amount": 10000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 30000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 7,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 45000,
+          "currency": "RUB"
+        }
+      ],
+      "available": {
+        "amount": 25000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 45000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 8,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 46000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 6
+        }
+      ],
+      "error": "LIMIT_STALE",
+      "available": {
+        "amount": 25000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 45000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 8,
+        "source_version": 6
+      }
+    },
+    {
+      "op": [
+        "setLimit",
+        "LIM-1",
+        {
+          "amount": 46000,
+          "currency": "RUB"
+        },
+        {
+          "sourceVersion": 7
+        }
+      ],
+      "available": {
+        "amount": 26000,
+        "currency": "RUB"
+      },
+      "account": {
+        "limit": 46000,
+        "committed": 20000,
+        "reserved": 0,
+        "version": 9,
+        "source_version": 7
+      }
     }
   ],
   "http_signature": {
