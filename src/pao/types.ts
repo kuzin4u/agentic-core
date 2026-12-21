@@ -1,8 +1,8 @@
 // Сгенерировано scripts/gen-pao.mjs из spec/agent-protocol.yaml — не править вручную (К5).
-// Протокол агентских операций (ПАО) 1.5.0, sha-256 d9af3d9221a57932e27d22543897e6865e6810b23a7a3bed9a66e3f337aa6510
+// Протокол агентских операций (ПАО) 1.5.0, sha-256 41ad1ba878acedee210c6e2afc2465577664e86d2e5626f76bff10f2d6ac1f77
 
 export const PAO_VERSION = "1.5.0";
-export const PAO_SPEC_SHA256 = "d9af3d9221a57932e27d22543897e6865e6810b23a7a3bed9a66e3f337aa6510";
+export const PAO_SPEC_SHA256 = "41ad1ba878acedee210c6e2afc2465577664e86d2e5626f76bff10f2d6ac1f77";
 
 export type ErrorCode = "AGENT_UNKNOWN" | "AGENT_SUSPENDED" | "AGENT_KEY_REVOKED" | "SIGNATURE_INVALID" | "MANDATE_NOT_FOUND" | "MANDATE_EXPIRED" | "MANDATE_REVOKED" | "MANDATE_SCOPE" | "PRINCIPAL_SIGNATURE_PENDING" | "LIMIT_EXCEEDED" | "STATE_UNAVAILABLE" | "CONFIRMATION_REQUIRED" | "CREDENTIAL_INVALID" | "CREDENTIALS_FORBIDDEN" | "IDEMPOTENCY_REQUIRED" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "UPSTREAM_UNAVAILABLE" | "REQUEST_INVALID" | "KEY_INVALID";
 
@@ -64,6 +64,7 @@ export interface MandateRequest {
       qty?: number;
       price?: number;
     }>;
+    /** Итог корзины в целых минимальных единицах. С ПАО 1.5.x Платформа сверяет его с позициями: `total` обязан равняться Σ `items[].price × items[].qty`. Расхождение — `400 REQUEST_INVALID`, поле — `cart.total`; мандат не создаётся, и Платформа не досчитывает верное значение за агента (A3 п. 4.5: расхождение есть неподтверждённое состояние предмета). Σ считается в безопасных целых: произведение строки или накопленная сумма вне безопасного диапазона — тот же отказ, а не сравнение (инвариант 3). Проверка `total` ≤ `amount_limit` действует как прежде. Оговорка к §7 — там же. */
     total?: number;
   } | null;
   settlement_mode?: "DIRECT" | "CONDITIONAL";
@@ -122,6 +123,7 @@ export interface Aoi {
 
 export interface CredentialRequest {
   mandate_id: string;
+  /** Ссылка заказа продавца — непрозрачная для Платформы. С ПАО 1.5.x у значения есть класс: латиница, цифры, `_`, `.`, `:`, `-`; первый знак — буква или цифра; длина до 128. Не по классу — `400 REQUEST_INVALID`, поле `order_ref`. Проверка «похожа на номер карты» (Луна, РП49 (а), §4) — отдельная и выше по порядку, до разбора тела: она даёт `422 CREDENTIALS_FORBIDDEN`, и класс её не заменяет, потому что годная по классу ссылка всё ещё может нести номер карты (инвариант 1). Класс применяется только ко входу ПАО; `order_ref` в фактах операции приходит от продавца через процессинг и этой маске не подчиняется. Оговорка к §7 — там же. */
   order_ref: string;
   merchant_id: string;
   amount_max: number;
@@ -534,6 +536,7 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "idempotent": true,
     "success": 201,
     "errors": [
+      400,
       409,
       422,
       428,
@@ -752,7 +755,7 @@ export const PAO_ERRORS: Record<ErrorCode, { http: number; retry: Error["retry"]
   "LIMIT_EXCEEDED": {
     "http": 409,
     "retry": "after_human",
-    "description": "Ограничение инструмента"
+    "description": "Ограничение инструмента; у POST /pao/v1/mandates — бюджет родителя INTENT исчерпан (EXHAUSTED), запись CART не создаётся"
   },
   "STATE_UNAVAILABLE": {
     "http": 503,
@@ -1076,7 +1079,8 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
             }
           },
           "total": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Итог корзины в целых минимальных единицах. С ПАО 1.5.x Платформа сверяет его с позициями: `total` обязан равняться Σ `items[].price × items[].qty`. Расхождение — `400 REQUEST_INVALID`, поле — `cart.total`; мандат не создаётся, и Платформа не досчитывает верное значение за агента (A3 п. 4.5: расхождение есть неподтверждённое состояние предмета). Σ считается в безопасных целых: произведение строки или накопленная сумма вне безопасного диапазона — тот же отказ, а не сравнение (инвариант 3). Проверка `total` ≤ `amount_limit` действует как прежде. Оговорка к §7 — там же."
           }
         }
       },
@@ -1301,7 +1305,11 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "order_ref": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+        "example": "ORD-77a1",
+        "description": "Ссылка заказа продавца — непрозрачная для Платформы. С ПАО 1.5.x у значения есть класс: латиница, цифры, `_`, `.`, `:`, `-`; первый знак — буква или цифра; длина до 128. Не по классу — `400 REQUEST_INVALID`, поле `order_ref`. Проверка «похожа на номер карты» (Луна, РП49 (а), §4) — отдельная и выше по порядку, до разбора тела: она даёт `422 CREDENTIALS_FORBIDDEN`, и класс её не заменяет, потому что годная по классу ссылка всё ещё может нести номер карты (инвариант 1). Класс применяется только ко входу ПАО; `order_ref` в фактах операции приходит от продавца через процессинг и этой маске не подчиняется. Оговорка к §7 — там же."
       },
       "merchant_id": {
         "type": "string"
