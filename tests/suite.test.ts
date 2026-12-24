@@ -96,6 +96,47 @@ describe("набор «подпись + хэш»", () => {
     }
   });
 
+  it("второе значение в content-digest — тоже смешанный набор: ни принять, ни подписать", async () => {
+    const { body: _b, ...noBody } = policy;
+    const two = `${await suiteContentDigest(o.suite, body)}, ${contentDigest(body)}`;
+    const m2 = { ...msg, headers: { ...msg.headers, "content-digest": two } };
+    const h = await signMessageAsync(m2, o.signer, so());
+    for (const p of [policy, noBody]) expect(await check(h, {}, p)).toMatchObject({ ok: false, code: "ALG_NOT_ALLOWED" });
+    await expect(signMessageAsync(m2, o.signer, { ...so(), suite: o.suite })).rejects.toThrow(SuiteError);
+  });
+
+  it("наборы в вызове, который их не исполняет, — ошибка, а не молчаливый пропуск", async () => {
+    const h = signMessage(msg, ed.signer, so());
+    expect(() => verifyMessage({ ...msg, headers: h }, policy, deps())).toThrow(SuiteError);
+    const o1 = { now: 0, skewSec: 1, suites };
+    expect(() => verifyRequest({ method: "GET", path: "/", headers: {} }, () => undefined, { ...o1, seenNonce: () => false })).toThrow(SuiteError);
+    await expect(verifyRequestAsync({ method: "GET", path: "/", headers: {} }, () => undefined, { ...o1, seenNonce: async () => false })).rejects.toThrow(SuiteError);
+  });
+
+  it("хэш набора пустой или не байтами — сбой набора, а не «тело не то»", async () => {
+    const h = signMessage(msg, ed.signer, so());
+    for (const bad of [Buffer.alloc(0), new Uint8Array(32) as Buffer]) {
+      const suite: SignatureSuite = { ...ED25519_SHA256, hash: () => bad };
+      await expect(check(h, { suites: [suite] })).rejects.toThrow(SuiteError);
+      await expect(signMessageAsync(msg, ed.signer, { ...so(), suite })).rejects.toThrow(SuiteError);
+    }
+  });
+
+  it("много подписей в сообщении: хэш тела считается один раз, а больше восьми подписей не разбираются", async () => {
+    let hashed = 0;
+    let verified = 0;
+    const counting: SignatureSuite = { ...ED25519_SHA256, hash: (d) => (hashed++, ED25519_SHA256.hash(d)), verify: () => (verified++, false) };
+    const many = (count: number): Record<string, string> => {
+      const h = signMessage(msg, ed.signer, so());
+      const field = (k: string) => Array.from({ length: count }, (_, i) => h[k]!.replace(/^sig1/, `s${i}`)).join(", ");
+      return { ...h, "signature-input": field("signature-input"), signature: field("signature") };
+    };
+    expect(await check(many(8), { suites: [counting] })).toMatchObject({ ok: false, code: "SIGNATURE_INVALID" });
+    expect([hashed, verified]).toEqual([1, 8]);
+    expect(await check(many(9), { suites: [counting] })).toMatchObject({ ok: false, code: "SIGNATURE_MALFORMED" });
+    expect([hashed, verified]).toEqual([1, 8]);
+  });
+
   it("параметр alg не переназначает алгоритм ключа; без параметра набор берётся по ключу", async () => {
     const lying: AsyncSigner = { ...o.signer, alg: "ed25519" };
     const h = await signMessageAsync(msg, lying, so());
@@ -168,6 +209,12 @@ describe("служба подписи молчит", () => {
     expect(await run(signed.headers, edKey, [ED25519_SHA256])).toEqual(sync);
     const mixed = signRequest(req, { kid: "k2", alg: "test-sig", sign: (d) => sign(null, d, o.privateKey) });
     expect(await run(mixed.headers, o.key, [ED25519_SHA256, o.suite])).toMatchObject({ ok: false, code: "SIGNATURE_INVALID" });
+    // Тело не передано — digest всё равно подписан, и чужой хэш отклоняется.
+    const { body: _p, ...bodyless } = policy;
+    expect(await verifyRequestCompatAsync(m(mixed.headers), { ...bodyless, requiredComponents: [] }, { lookupKey: () => o.key, nowSec: NOW, suites: [ED25519_SHA256, o.suite] }, { ...compat, seenNonce }))
+      .toMatchObject({ ok: false, code: "SIGNATURE_INVALID" });
+    expect(await verifyRequestCompatAsync(m(signed.headers), { ...bodyless, requiredComponents: [] }, { lookupKey: () => edKey, nowSec: NOW, suites: [ED25519_SHA256, o.suite] }, { ...compat, seenNonce }))
+      .toMatchObject({ ok: true, profile: "legacy" });
     // Верное обращение чужим набором прежним профилем: digest поставлен заранее, signRequest его только подписывает.
     const { body: _b, ...noBody } = req;
     const suited = signRequest(

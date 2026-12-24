@@ -94,8 +94,8 @@ export class JournalHashMismatch extends Error {
 
 const hashHex = async (h: JournalHash, text: string): Promise<string> => {
   const out = await h.hash(Buffer.from(text, "utf8"));
-  // Пустой или короткий ответ сделал бы цепочку «верной» при любых данных.
-  if (!Buffer.isBuffer(out) || out.length < 32) throw new Error(`JOURNAL_HASH_INVALID: ${h.alg}`);
+  // Пустой ответ сделал бы цепочку «верной» при любых данных; ровно 32 байта держит и таблица `core_journal`.
+  if (!Buffer.isBuffer(out) || out.length !== 32) throw new Error(`JOURNAL_HASH_INVALID: ${h.alg}`);
   return out.toString("hex");
 };
 
@@ -114,7 +114,7 @@ export interface AsyncJournalStore {
   /** prev_hash первой записи; по умолчанию GENESIS_HASH. */
   readonly genesis?: string;
   /** Алгоритм хэша, **записанный у цепочки** (К31 п. 5); нет — SHA-256: так созданы все прежние цепочки. */
-  readonly hashAlg?: string;
+  readonly hashAlg?: string | undefined;
   last(): Promise<JournalEntry | undefined>;
   /** Запись с занятым seq или prev_hash — JournalAppendConflict. */
   append(e: JournalEntry): Promise<void>;
@@ -152,15 +152,15 @@ export class AsyncHashChainJournal {
     private store: AsyncJournalStore,
     private now: () => string = () => new Date().toISOString(),
     private maxAttempts = 5,
-    private hash?: JournalHash,
+    private chainHash?: JournalHash,
   ) {
     const chainAlg = store.hashAlg ?? JOURNAL_DEFAULT_HASH;
-    const givenAlg = hash?.alg ?? JOURNAL_DEFAULT_HASH;
+    const givenAlg = chainHash?.alg ?? JOURNAL_DEFAULT_HASH;
     if (chainAlg !== givenAlg) throw new JournalHashMismatch(chainAlg, givenAlg);
   }
 
   private async hashOf(e: Omit<JournalEntry, "hash">): Promise<string> {
-    return this.hash ? entryHashWith(this.hash, e) : entryHash(e);
+    return this.chainHash ? entryHashWith(this.chainHash, e) : entryHash(e);
   }
 
   private get genesis() { return this.store.genesis ?? GENESIS_HASH; }

@@ -67,12 +67,32 @@ describe("журнал с хэшем набора", () => {
     }
   });
 
-  it("хранилище PostgreSQL: алгоритм и начало от потребителя; без них — прежнее", () => {
-    const client = {} as SqlClient;
+  it("хранилище PostgreSQL: алгоритм записан в имени цепочки — другим хэшем её не продолжить ни в одну сторону", async () => {
+    // Таблица в памяти: ровно те три команды, которыми хранилище пользуется.
+    const rows: Record<string, unknown>[] = [];
+    const client: SqlClient = {
+      query: async (sql: string, p: readonly unknown[] = []) => {
+        const COLS = ["chain", "seq", "at", "kind", "ref", "parent_ref", "payload", "prev_hash", "hash"];
+        if (sql.startsWith("INSERT")) rows.push(Object.fromEntries(COLS.map((c, i) => [c, p[i]])));
+        const mine = rows.filter((r) => r.chain === p[0]);
+        return { rows: (sql.includes("DESC LIMIT 1") ? mine.slice(-1) : mine) as never[], rowCount: 0 };
+      },
+    };
     const plain = new PgJournalStore(client, "A");
     expect([plain.genesis, plain.hashAlg]).toEqual([chainGenesis("A"), undefined]);
-    const s = new PgJournalStore(client, "A", { alg: own.alg, genesis: "g" });
-    expect([s.genesis, s.hashAlg]).toEqual(["g", own.alg]);
+    const s = await PgJournalStore.withHash(client, "A", own);
+    expect([s.genesis, s.hashAlg]).toEqual([await chainGenesisWith(own, "A"), own.alg]);
     expect(() => new AsyncHashChainJournal(s, at)).toThrow(JournalHashMismatch);
+    const j = new AsyncHashChainJournal(s, at, 5, own);
+    await j.append("k", "R-1", { n: 1 });
+    // Ошибка настройки: ту же цепочку открыли прежним способом и пишут.
+    const old = new AsyncHashChainJournal(plain, at);
+    await old.append("k", "R-9", { n: 9 });
+    await j.append("k", "R-2", { n: 2 });
+    expect(rows.map((r) => r.chain)).toEqual(["A#test-hash", "A", "A#test-hash"]);
+    expect([await j.verify(), await old.verify()]).toEqual([{ ok: true }, { ok: true }]);
+    // SHA-256, заданный явно, — та же прежняя цепочка, а не новая.
+    const same = await PgJournalStore.withHash(client, "A", suiteJournalHash(ED25519_SHA256));
+    expect((await same.all()).map((e) => e.ref)).toEqual(["R-9"]);
   });
 });

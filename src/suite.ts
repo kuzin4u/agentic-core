@@ -58,7 +58,26 @@ export function checkSuites(suites: readonly SignatureSuite[]): readonly Signatu
 export const bodyBytes = (body: string | Uint8Array): Buffer =>
   typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
 
-export const digestField = (digestAlg: string, hash: Buffer): string => `${digestAlg}=:${hash.toString("base64")}:`;
+/** Хэш набора — поле `content-digest`. Ответ не байтами или короче 32 байт — сбой набора, а не «тело не то»: пустой хэш у обеих
+ *  сторон сошёлся бы для любого тела. */
+export async function suiteDigest(suite: SignatureSuite, body: string | Uint8Array): Promise<string> {
+  const hash = await suite.hash(bodyBytes(body));
+  if (!Buffer.isBuffer(hash) || hash.length < 32) throw new SuiteError(`набор ${suite.alg}: ответ хэша не годен`);
+  return `${suite.digestAlg}=:${hash.toString("base64")}:`;
+}
+
+/** Поле — ровно одно значение и ровно хэшем набора. Второе значение рядом прошло бы мимо сверки, а читатель, сверяющий тело сам,
+ *  мог бы взять его. */
+export const digestOfSuite = (suite: SignatureSuite, field: string): boolean =>
+  field.startsWith(`${suite.digestAlg}=:`) && /^[A-Za-z0-9+/]+={0,2}:$/.test(field.slice(suite.digestAlg.length + 2));
+
+/** Наборы в вызове, который их не исполняет, — ошибка: молча пропущенная настройка выглядела бы включённой защитой. */
+export function refuseSuites(o: object, instead: string): void {
+  if ((o as { suites?: unknown }).suites !== undefined) throw new SuiteError(`suites здесь не действует — ${instead}`);
+}
+
+/** Сколько подписей сообщения проверяется при заданных наборах: каждая может стоить обращения к службе. */
+export const MAX_SUITE_SIGNATURES = 8;
 
 /** Хэш набора — для журнала (`AsyncHashChainJournal`): документы и журнал одного контура считаются одним хэшем. */
 export const suiteJournalHash = (suite: SignatureSuite): JournalHash => ({ alg: suite.digestAlg, hash: (d) => suite.hash(d) });
@@ -66,7 +85,7 @@ export const suiteJournalHash = (suite: SignatureSuite): JournalHash => ({ alg: 
 /** `content-digest` тела хэшем набора. У набора по умолчанию равен `contentDigest`. */
 export async function suiteContentDigest(suite: SignatureSuite, body: string | Uint8Array): Promise<string> {
   checkSuites([suite]);
-  return digestField(suite.digestAlg, await suite.hash(bodyBytes(body)));
+  return suiteDigest(suite, body);
 }
 
 // ── Внутреннее: шаги проверки. Из `index.ts` не экспортируется. ─────────────────────────────────────────────────────
@@ -103,7 +122,7 @@ export async function runAsync<R>(steps: Steps<R>, verifier: AsyncVerifier | und
   while (!next.done) {
     const s = next.value;
     let answer: string | boolean;
-    if (s.op === "digest") answer = s.suite ? digestField(s.suite.digestAlg, await s.suite.hash(bodyBytes(s.body))) : digest(s.body);
+    if (s.op === "digest") answer = s.suite ? await suiteDigest(s.suite, s.body) : digest(s.body);
     else if (s.suite) answer = await s.suite.verify(s.publicKey, s.data, s.sig);
     else answer = await (verifier ?? ed25519Verifier).verify(s.alg, s.publicKey, s.data, s.sig);
     next = steps.next(answer);

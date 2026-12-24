@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign as cSign, verify as cVerify, createPublicKey,
 import { createHash } from "node:crypto";
 import { ed25519SpkiPoint } from "./ed25519.js";
 import { nonceStoreOptions } from "./nonce-options.js";
-import { digestStep, runSync, verifyStep, type AsyncVerifier, type SignatureSuite, type Steps } from "./suite.js";
+import { digestOfSuite, digestStep, refuseSuites, runSync, verifyStep, type AsyncVerifier, type SignatureSuite, type Steps } from "./suite.js";
 
 /** Подпись HTTP-обращений (схема HTTP Message Signatures, упрощённый профиль).
  *  Алгоритм — атрибут ключа: ed25519 в песочнице; ГОСТ — точка расширения через интерфейс Signer. */
@@ -129,6 +129,7 @@ export function verifyRequest(
   lookupKey: (kid: string) => { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" } | undefined,
   opts: { now: number; skewSec: number; seenNonce: (n: string) => boolean; verifier?: Verifier; components?: readonly string[] },
 ): VerifyResult {
+  refuseSuites(opts, "verifyRequestCompatAsync");
   return runSync(verifyRequestSteps(req, lookupKey, opts), opts.verifier, contentDigest);
 }
 
@@ -147,6 +148,8 @@ export function* verifyRequestSteps(
   if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
   const suite = opts.suites?.find((x) => x.alg === m[3]);
   if (opts.suites && !suite) return { ok: false, code: "SIGNATURE_INVALID" };
+  // Digest входит в обязательный состав и без тела: чужой хэш отклоняется, даже когда сверять его не с чем.
+  if (suite && !digestOfSuite(suite, h["content-digest"] ?? "")) return { ok: false, code: "SIGNATURE_INVALID" };
   if (req.body !== undefined && h["content-digest"] !== (yield* digestStep(req.body, suite))) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
   if (!Number.isFinite(ts) || Math.abs(opts.now - ts) > opts.skewSec * 1000) return { ok: false, code: "SIGNATURE_INVALID" };
@@ -173,6 +176,7 @@ export async function verifyRequestAsync(
   lookupKey: (kid: string) => KeyRecord | undefined | Promise<KeyRecord | undefined>,
   opts: { now: number; skewSec: number; seenNonce: (n: string) => Promise<boolean>; verifier?: AsyncVerifier; components?: readonly string[] },
 ): Promise<VerifyResult> {
+  refuseSuites(opts, "verifyRequestCompatAsync");
   const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");

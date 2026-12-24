@@ -19,7 +19,7 @@ import {
 } from "./sf.js";
 import { contentDigest, type Signer, type Verifier } from "./signing.js";
 import {
-  bodyBytes, checkSuites, digestField, digestStep, runAsync, runSync, SuiteError, verifyStep,
+  checkSuites, digestOfSuite, digestStep, MAX_SUITE_SIGNATURES, refuseSuites, runAsync, runSync, suiteDigest, SuiteError, verifyStep,
   type AsyncSigner, type AsyncVerifier, type SignatureSuite, type Steps,
 } from "./suite.js";
 
@@ -256,11 +256,11 @@ export async function signMessageAsync(
     if (signer.alg !== suite.alg) throw new SuiteError(`подписант ${signer.alg} не из набора ${suite.alg}`);
   }
   const present = lower(headers)["content-digest"];
-  if (suite && present !== undefined && !present.startsWith(`${suite.digestAlg}=:`)) {
+  if (suite && present !== undefined && !digestOfSuite(suite, present)) {
     throw new SuiteError(`content-digest не хэшем набора ${suite.alg}`);
   }
   if (o.body !== undefined && present === undefined) {
-    headers["content-digest"] = suite ? digestField(suite.digestAlg, await suite.hash(bodyBytes(o.body))) : contentDigest(o.body);
+    headers["content-digest"] = suite ? await suiteDigest(suite, o.body) : contentDigest(o.body);
   }
   const p = prepare(msg, headers, signer, o);
   return finish(headers, p, o, await signer.sign(p.base));
@@ -370,6 +370,7 @@ export function suitesOf(deps: { verifier?: AsyncVerifier; suites?: readonly Sig
 
 /** Проверка подписи сообщения. Принимает **любую** корректную подпись RFC 9421, а не только свою. */
 export function verifyMessage(msg: SignMessage, policy: VerifyPolicy, deps: VerifyDeps): Verify9421Result {
+  refuseSuites(deps, "verifyMessageAsync");
   return runSync(verifyMessageSteps(msg, policy, deps), deps.verifier, contentDigest);
 }
 
@@ -393,16 +394,24 @@ export function* verifyMessageSteps(
     return { ok: false, code: "SIGNATURE_MALFORMED", reason: policy.label ? `no signature labelled ${policy.label}` : "no signatures" };
   }
 
+  if (suites && candidates.length > MAX_SUITE_SIGNATURES) {
+    return { ok: false, code: "SIGNATURE_MALFORMED", reason: `more than ${MAX_SUITE_SIGNATURES} signatures` };
+  }
+
   let last: Verify9421Result = { ok: false, code: "SIGNATURE_INVALID", reason: "no candidate verified" };
+  // Тело одно на все подписи — и хэш его считается один раз на набор: у службы каждый счёт стоит обращения.
+  const digests: Digests = new Map();
   for (const p of candidates) {
-    last = yield* verifyOne(msg, p, policy, deps, suites);
+    last = yield* verifyOne(msg, p, policy, deps, suites, digests);
     if (last.ok) return last;
   }
   return last;
 }
 
+type Digests = Map<SignatureSuite | undefined, string>;
+
 function* verifyOne(
-  msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, deps: StepDeps, suites: readonly SignatureSuite[] | undefined,
+  msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, deps: StepDeps, suites: readonly SignatureSuite[] | undefined, digests: Digests,
 ): Steps<Verify9421Result> {
   const names = new Set(p.components.map((c) => c.name.toLowerCase()));
   for (const need of policy.requiredComponents) {
@@ -452,12 +461,13 @@ function* verifyOne(
   const suiteAlg = suites && (p.params.alg ?? (p.params.keyid === undefined ? undefined : deps.lookupKey(p.params.keyid)?.alg));
   const suite = suites?.find((x) => x.alg === suiteAlg);
   const digest = lower(msg.headers)["content-digest"];
-  if (suite && digest !== undefined && !digest.startsWith(`${suite.digestAlg}=:`)) {
-    return { ok: false, code: "ALG_NOT_ALLOWED", reason: `content-digest is not ${suite.digestAlg}: mixed suite with ${suite.alg}` };
+  if (suite && digest !== undefined && !digestOfSuite(suite, digest)) {
+    return { ok: false, code: "ALG_NOT_ALLOWED", reason: `content-digest is not exactly one ${suite.digestAlg} value: mixed suite with ${suite.alg}` };
   }
   // Набора нет — digest считать нечем; отказ даст проверка ключа и алгоритма ниже, до обращения к проверяющему.
   if (policy.body !== undefined && (!suites || suite)) {
-    const want = yield* digestStep(policy.body, suite);
+    const want = digests.get(suite) ?? (yield* digestStep(policy.body, suite));
+    digests.set(suite, want);
     if (digest !== want) {
       return { ok: false, code: "SIGNATURE_INVALID", reason: "content-digest does not match the body" };
     }
