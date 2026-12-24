@@ -21,7 +21,7 @@ function e(code: MerchantDiagCode, action: DiagAction, human: string, operator: 
 /** По одной записи на каждый код `MerchantAuthCode` и кодов пакета. */
 export const MERCHANT_DIAG: Readonly<Record<MerchantDiagCode, DiagEntry>> = {
   KEY_UNKNOWN: e("KEY_UNKNOWN", "stop", NOT_ACCEPTED,
-    "Ключа с keyid подписи нет в каталоге ключей агентов и после перечитывания (или перечитывание в окне refetchMinSec уже было): ключ отозван, истёк, агент приостановлен или исключён, ключ не Ed25519 либо запись каталога не по форме (catalog().skipped).",
+    "Ключа с keyid подписи нет в каталоге ключей агентов и после перечитывания (или перечитывание в окне refetchMinSec уже было): ключ отозван, истёк, агент приостановлен или исключён, запись каталога не по форме (catalog().skipped), ключ ГОСТ без настройки gost либо его kid не равен «Стрибогу-256» от ключа.",
     "РП22 п. 1–3; MERCHANT-API §3 п. 2; К25 п. 2, 4"),
   AGENT_MISMATCH: e("AGENT_MISMATCH", "stop", NOT_ACCEPTED,
     "agent_code ключа в каталоге не равен x-agent-code обращения: подпись ключом другого агента.",
@@ -30,7 +30,7 @@ export const MERCHANT_DIAG: Readonly<Record<MerchantDiagCode, DiagEntry>> = {
     "Срок ключа агента по nbf и exp каталога не наступил или истёк; проверьте также часы сервера продавца.",
     "РП22 п. 2; MERCHANT-API §3 п. 4; К25 п. 5"),
   SIGNATURE_INVALID: e("SIGNATURE_INVALID", "stop", NOT_ACCEPTED,
-    "Подпись агента неверна или неполна: нет signature, signature-input с keyid или x-agent-code при любом заголовке агента; состав компонентов, content-digest от байтов тела, x-timestamp вне окна skewSec или повтор x-nonce этого агента.",
+    "Подпись агента неверна или неполна: нет signature, signature-input с keyid или x-agent-code при любом заголовке агента; состав компонентов, content-digest от байтов тела или не тем хэшем, время подписи (created или x-timestamp) вне окна skewSec, повтор nonce этого агента, подписей больше восьми; host обращения не тот, что подписан.",
     "РП22 п. 5; MERCHANT-API §3 п. 1, 5; К22; К25 п. 5"),
   KEYS_UNAVAILABLE: e("KEYS_UNAVAILABLE", "retry_same_key",
     "Магазин не смог проверить агента покупателя. Повторите покупку немного позже.",
