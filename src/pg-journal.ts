@@ -16,8 +16,13 @@ const toEntry = (r: Row): JournalEntry => ({
  *  Каждая операция — одна SQL-команда; payload хранится канонической строкой JSON. */
 export class PgJournalStore implements AsyncJournalStore {
   readonly genesis: string;
-  constructor(private client: SqlClient, readonly chain: string) {
-    this.genesis = chainGenesis(chain);
+  readonly hashAlg?: string;
+
+  /** `own` — начало и алгоритм цепочки не на SHA-256 (К31 п. 5): `{ alg, genesis: await chainGenesisWith(hash, chain) }`.
+   *  Какой алгоритм у цепочки, хранит потребитель: в `core_journal` такого столбца нет, прежние строки не меняются. */
+  constructor(private client: SqlClient, readonly chain: string, own?: { readonly alg: string; readonly genesis: string }) {
+    this.genesis = own ? own.genesis : chainGenesis(chain);
+    if (own) this.hashAlg = own.alg;
   }
 
   async last(): Promise<JournalEntry | undefined> {

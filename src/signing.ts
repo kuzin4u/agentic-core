@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign as cSign, verify as cVerify, createPublicKey,
 import { createHash } from "node:crypto";
 import { ed25519SpkiPoint } from "./ed25519.js";
 import { nonceStoreOptions } from "./nonce-options.js";
+import { digestStep, runSync, verifyStep, type AsyncVerifier, type SignatureSuite, type Steps } from "./suite.js";
 
 /** Подпись HTTP-обращений (схема HTTP Message Signatures, упрощённый профиль).
  *  Алгоритм — атрибут ключа: ed25519 в песочнице; ГОСТ — точка расширения через интерфейс Signer. */
@@ -128,22 +129,35 @@ export function verifyRequest(
   lookupKey: (kid: string) => { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" } | undefined,
   opts: { now: number; skewSec: number; seenNonce: (n: string) => boolean; verifier?: Verifier; components?: readonly string[] },
 ): VerifyResult {
+  return runSync(verifyRequestSteps(req, lookupKey, opts), opts.verifier, contentDigest);
+}
+
+/** Порядок проверок `verifyRequest` шагами (К31) — для синхронного вызова и для переходного режима со службой подписи.
+ *  С `suites` алгоритм обязан быть из перечня и совпадать с алгоритмом ключа, а digest — считаться хэшем того же набора. */
+export function* verifyRequestSteps(
+  req: HttpLike,
+  lookupKey: (kid: string) => { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" | "EXPIRED" } | undefined,
+  opts: { now: number; skewSec: number; seenNonce: (n: string) => boolean; components?: readonly string[]; suites?: readonly SignatureSuite[] },
+): Steps<VerifyResult> {
   const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
   const s = /^sig1=:([^:]+):$/.exec(h["signature"] ?? "");
   if (!m || !s) return { ok: false, code: "SIGNATURE_INVALID" };
   const components = parseComponents(m[1]!);
   if (!componentsAccepted(components, opts.components)) return { ok: false, code: "SIGNATURE_INVALID" };
-  if (req.body !== undefined && h["content-digest"] !== contentDigest(req.body)) return { ok: false, code: "SIGNATURE_INVALID" };
+  const suite = opts.suites?.find((x) => x.alg === m[3]);
+  if (opts.suites && !suite) return { ok: false, code: "SIGNATURE_INVALID" };
+  if (req.body !== undefined && h["content-digest"] !== (yield* digestStep(req.body, suite))) return { ok: false, code: "SIGNATURE_INVALID" };
   const ts = Date.parse(h["x-timestamp"] ?? "");
   if (!Number.isFinite(ts) || Math.abs(opts.now - ts) > opts.skewSec * 1000) return { ok: false, code: "SIGNATURE_INVALID" };
   if (opts.seenNonce(h["x-nonce"] ?? "")) return { ok: false, code: "SIGNATURE_INVALID" };
   const key = lookupKey(m[2]!);
   if (!key) return { ok: false, code: "SIGNATURE_INVALID" };
   if (key.status !== "ACTIVE") return { ok: false, code: "AGENT_KEY_REVOKED" };
+  if (suite && key.alg !== suite.alg) return { ok: false, code: "SIGNATURE_INVALID" };
   let base: string;
   try { base = signatureBase(req, components); } catch { return { ok: false, code: "SIGNATURE_INVALID" }; }
-  const v = (opts.verifier ?? ed25519Verifier).verify(m[3]!, key.publicKey, Buffer.from(base), Buffer.from(s[1]!, "base64"));
+  const v = yield* verifyStep(m[3]!, key.publicKey, Buffer.from(base), Buffer.from(s[1]!, "base64"), suite);
   return v ? { ok: true, kid: m[2]! } : { ok: false, code: "SIGNATURE_INVALID" };
 }
 
@@ -157,7 +171,7 @@ type KeyRecord = { alg: string; publicKey: string; status: "ACTIVE" | "REVOKED" 
 export async function verifyRequestAsync(
   req: HttpLike,
   lookupKey: (kid: string) => KeyRecord | undefined | Promise<KeyRecord | undefined>,
-  opts: { now: number; skewSec: number; seenNonce: (n: string) => Promise<boolean>; verifier?: Verifier; components?: readonly string[] },
+  opts: { now: number; skewSec: number; seenNonce: (n: string) => Promise<boolean>; verifier?: AsyncVerifier; components?: readonly string[] },
 ): Promise<VerifyResult> {
   const h = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]));
   const m = /^sig1=\(([^)]*)\);keyid="([^"]+)";alg="([^"]+)"$/.exec(h["signature-input"] ?? "");
@@ -173,8 +187,9 @@ export async function verifyRequestAsync(
   if (key.status !== "ACTIVE") return { ok: false, code: "AGENT_KEY_REVOKED" };
   let base: string;
   try { base = signatureBase(req, components); } catch { return { ok: false, code: "SIGNATURE_INVALID" }; }
-  const v = (opts.verifier ?? ed25519Verifier).verify(m[3]!, key.publicKey, Buffer.from(base), Buffer.from(s[1]!, "base64"));
-  if (!v) return { ok: false, code: "SIGNATURE_INVALID" };
+  const v = await (opts.verifier ?? ed25519Verifier).verify(m[3]!, key.publicKey, Buffer.from(base), Buffer.from(s[1]!, "base64"));
+  // Ровно `true`: ответ проверяющего потребителя, отличный от него, входа не открывает.
+  if (v !== true) return { ok: false, code: "SIGNATURE_INVALID" };
   if (await opts.seenNonce(h["x-nonce"] ?? "")) return { ok: false, code: "SIGNATURE_INVALID" };
   return { ok: true, kid: m[2]! };
 }

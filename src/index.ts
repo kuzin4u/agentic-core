@@ -4,6 +4,9 @@ export * from "./holds.js";
 export * from "./idempotency.js";
 export * from "./signing.js";
 export * from "./sf.js";
+export {
+  ED25519_SHA256, SuiteError, suiteContentDigest, suiteJournalHash, type AsyncSigner, type AsyncVerifier, type SignatureSuite,
+} from "./suite.js";
 export * from "./http-signatures.js";
 export * from "./http-signatures-compat.js";
 export * from "./events.js";

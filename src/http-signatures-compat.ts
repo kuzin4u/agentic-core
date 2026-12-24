@@ -10,9 +10,10 @@
  *  отвергается кодом `LEGACY_PROFILE_EXPIRED` — отказ со своим сообщением, а не молчаливое «подпись не сходится».
  *  Дата — настройка вызывающего, а не константа: сроком распоряжается владелец, а не этот модуль. */
 
-import { verifyRequest, type HttpLike } from "./signing.js";
+import { contentDigest, verifyRequestSteps, type HttpLike } from "./signing.js";
+import { runAsync, runSync, type SignatureSuite, type Steps } from "./suite.js";
 import {
-  verifyMessage, parseSignatures,
+  verifyMessageSteps, parseSignatures, suitesOf, type AsyncVerifyDeps,
   type SignMessage, type VerifyPolicy, type VerifyDeps, type Verify9421Result, type Verify9421Code,
 } from "./http-signatures.js";
 
@@ -76,9 +77,19 @@ export function verifyRequestCompat(
   deps: VerifyDeps,
   o: CompatOptions,
 ): CompatResult {
+  return runSync(compatSteps(msg, policy, deps, o), deps.verifier, contentDigest);
+}
+
+function* compatSteps(
+  msg: SignMessage,
+  policy: VerifyPolicy,
+  deps: Pick<VerifyDeps, "lookupKey" | "seenNonce" | "nowSec">,
+  o: CompatOptions,
+  suites?: readonly SignatureSuite[],
+): Steps<CompatResult> {
   const legacy = looksLegacy(msg.headers);
   if (!legacy) {
-    const r: Verify9421Result = verifyMessage(msg, policy, deps);
+    const r: Verify9421Result = yield* verifyMessageSteps(msg, policy, deps, suites);
     return r.ok
       ? {
           ok: true, profile: "rfc9421", label: r.label, keyid: r.keyid,
@@ -107,11 +118,11 @@ export function verifyRequestCompat(
     headers: msg.headers,
     ...(policy.body !== undefined ? { body: policy.body } : {}),
   };
-  const r = verifyRequest(req, (kid) => deps.lookupKey(kid), {
+  const r = yield* verifyRequestSteps(req, (kid) => deps.lookupKey(kid), {
     now: deps.nowSec * 1000,
     skewSec: o.legacySkewSec,
     seenNonce: o.legacySeenNonce,
-    ...(deps.verifier ? { verifier: deps.verifier } : {}),
+    ...(suites ? { suites } : {}),
   });
   // У прежнего профиля `nonce` — заголовок, и он входит в подпись (РП16), поэтому отдаётся тем же полем: потребителю
   // не нужно знать, каким профилем пришло обращение, чтобы записать неповтор.
@@ -141,7 +152,7 @@ export function verifyRequestCompat(
 export async function verifyRequestCompatAsync(
   msg: SignMessage,
   policy: VerifyPolicy,
-  deps: VerifyDeps,
+  deps: AsyncVerifyDeps,
   o: Omit<CompatOptions, "legacySeenNonce"> & {
     /** Проверка и запись неповтора одной командой: `true` — значение уже встречалось (РП30 п. 2). */
     seenNonce: (nonce: string) => Promise<boolean>;
@@ -149,7 +160,8 @@ export async function verifyRequestCompatAsync(
 ): Promise<CompatResult> {
   // Проверка без неповтора: сначала подпись. `legacySeenNonce` отвечает «не встречался» — проверку неповтора для
   // обоих профилей делает один код ниже, иначе у профилей разошёлся бы порядок.
-  const r = verifyRequestCompat(msg, policy, deps, { ...o, legacySeenNonce: () => false });
+  // Проверяющий может отвечать не сразу (К31): его исключение — «служба недоступна» — уходит вызывающему, `nonce` не расходуется.
+  const r = await runAsync(compatSteps(msg, policy, deps, { ...o, legacySeenNonce: () => false }, suitesOf(deps)), deps.verifier, contentDigest);
   if (!r.ok) return r;
 
   const nonce = r.nonce;

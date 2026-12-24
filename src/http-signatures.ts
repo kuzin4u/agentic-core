@@ -17,7 +17,11 @@ import {
   parseDictionary, serializeBare, serializeParams, isInnerList, SfParseError, SfToken,
   type SfBare, type SfParams,
 } from "./sf.js";
-import { contentDigest, ed25519Verifier, type Signer, type Verifier } from "./signing.js";
+import { contentDigest, type Signer, type Verifier } from "./signing.js";
+import {
+  bodyBytes, checkSuites, digestField, digestStep, runAsync, runSync, SuiteError, verifyStep,
+  type AsyncSigner, type AsyncVerifier, type SignatureSuite, type Steps,
+} from "./suite.js";
 
 export { contentDigest };
 
@@ -235,6 +239,36 @@ export function signMessage(msg: SignMessage, signer: Signer, o: SignOptions): R
   if (o.body !== undefined && lower(headers)["content-digest"] === undefined) {
     headers["content-digest"] = contentDigest(o.body);
   }
+  const p = prepare(msg, headers, signer, o);
+  return finish(headers, p, o, signer.sign(p.base));
+}
+
+/** Как `signMessage`, но подписант может отвечать не сразу (служба подписи), а digest считается хэшем набора (К31).
+ *  `suite` не задан — SHA-256, результат тот же, что у `signMessage`. Подписант не из этого набора или уже стоящий
+ *  `content-digest` другого хэша — `SuiteError`: подписать смешанный набор значит получить отказ у проверяющего. */
+export async function signMessageAsync(
+  msg: SignMessage, signer: AsyncSigner, o: SignOptions & { suite?: SignatureSuite },
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...msg.headers };
+  const suite = o.suite;
+  if (suite) {
+    checkSuites([suite]);
+    if (signer.alg !== suite.alg) throw new SuiteError(`подписант ${signer.alg} не из набора ${suite.alg}`);
+  }
+  const present = lower(headers)["content-digest"];
+  if (suite && present !== undefined && !present.startsWith(`${suite.digestAlg}=:`)) {
+    throw new SuiteError(`content-digest не хэшем набора ${suite.alg}`);
+  }
+  if (o.body !== undefined && present === undefined) {
+    headers["content-digest"] = suite ? digestField(suite.digestAlg, await suite.hash(bodyBytes(o.body))) : contentDigest(o.body);
+  }
+  const p = prepare(msg, headers, signer, o);
+  return finish(headers, p, o, await signer.sign(p.base));
+}
+
+interface Prepared { readonly base: Buffer; readonly params: SignatureParams }
+
+function prepare(msg: SignMessage, headers: Record<string, string>, signer: { kid: string; alg: string }, o: SignOptions): Prepared {
   const created = o.created ?? Math.floor(Date.now() / 1000);
   const params: SignatureParams = {
     created,
@@ -244,9 +278,11 @@ export function signMessage(msg: SignMessage, signer: Signer, o: SignOptions): R
     alg: o.omitAlg ? undefined : signer.alg,
     tag: o.tag,
   };
+  return { base: Buffer.from(signatureBase9421({ ...msg, headers }, o.components, params), "utf8"), params };
+}
+
+function finish(headers: Record<string, string>, { params }: Prepared, o: SignOptions, sig: Buffer): Record<string, string> {
   const label = o.label ?? "sig1";
-  const base = signatureBase9421({ ...msg, headers }, o.components, params);
-  const sig = signer.sign(Buffer.from(base, "utf8"));
   headers["signature-input"] = `${label}=${signatureParamsValue(o.components, params)}`;
   headers["signature"] = `${label}=${serializeBare(new Uint8Array(sig))}`;
   return headers;
@@ -258,6 +294,13 @@ export function signResponse(
   res: SignMessage, request: SignMessage, signer: Signer, o: SignOptions,
 ): Record<string, string> {
   return signMessage({ ...res, related: request }, signer, o);
+}
+
+/** Как `signResponse`, для подписанта, который отвечает не сразу (К31). */
+export async function signResponseAsync(
+  res: SignMessage, request: SignMessage, signer: AsyncSigner, o: SignOptions & { suite?: SignatureSuite },
+): Promise<Record<string, string>> {
+  return signMessageAsync({ ...res, related: request }, signer, o);
 }
 
 /** Условия приёма — параметры, а не константы: профиль задаётся вызывающим (условие чата п. 1). */
@@ -309,8 +352,38 @@ export interface VerifyDeps {
   verifier?: Verifier;
 }
 
+/** Зависимости асинхронной проверки (К31). Поиск ключа остаётся синхронным намеренно — см. `verifyRequestCompatAsync`. */
+export interface AsyncVerifyDeps extends Omit<VerifyDeps, "verifier"> {
+  /** Проверяющий, который может отвечать не сразу; недоступность — исключение, и оно уходит вызывающему. */
+  verifier?: AsyncVerifier;
+  /** Допустимые наборы «подпись + хэш». Заданы — подпись одного набора с digest другого отклоняется. Вместе с `verifier`
+   *  не задаются: было бы непонятно, кто из них решает. */
+  suites?: readonly SignatureSuite[];
+}
+
+/** Наборы проверены и не спорят с `verifier`. */
+export function suitesOf(deps: { verifier?: AsyncVerifier; suites?: readonly SignatureSuite[] }): readonly SignatureSuite[] | undefined {
+  if (deps.suites === undefined) return undefined;
+  if (deps.verifier) throw new SuiteError("заданы и verifier, и suites: решать должен один");
+  return checkSuites(deps.suites);
+}
+
 /** Проверка подписи сообщения. Принимает **любую** корректную подпись RFC 9421, а не только свою. */
 export function verifyMessage(msg: SignMessage, policy: VerifyPolicy, deps: VerifyDeps): Verify9421Result {
+  return runSync(verifyMessageSteps(msg, policy, deps), deps.verifier, contentDigest);
+}
+
+/** Как `verifyMessage`, но хэш и проверка подписи могут отвечать не сразу (К31). Порядок проверок и коды — те же. */
+export async function verifyMessageAsync(msg: SignMessage, policy: VerifyPolicy, deps: AsyncVerifyDeps): Promise<Verify9421Result> {
+  return runAsync(verifyMessageSteps(msg, policy, deps, suitesOf(deps)), deps.verifier, contentDigest);
+}
+
+type StepDeps = Pick<VerifyDeps, "lookupKey" | "seenNonce" | "nowSec">;
+
+/** Порядок проверок `verifyMessage` шагами: один на синхронный и асинхронный вызовы. */
+export function* verifyMessageSteps(
+  msg: SignMessage, policy: VerifyPolicy, deps: StepDeps, suites?: readonly SignatureSuite[],
+): Steps<Verify9421Result> {
   let parsed: ParsedSignature[];
   try { parsed = parseSignatures(msg.headers); }
   catch (e) { return { ok: false, code: "SIGNATURE_MALFORMED", reason: (e as Error).message }; }
@@ -322,13 +395,15 @@ export function verifyMessage(msg: SignMessage, policy: VerifyPolicy, deps: Veri
 
   let last: Verify9421Result = { ok: false, code: "SIGNATURE_INVALID", reason: "no candidate verified" };
   for (const p of candidates) {
-    last = verifyOne(msg, p, policy, deps);
+    last = yield* verifyOne(msg, p, policy, deps, suites);
     if (last.ok) return last;
   }
   return last;
 }
 
-function verifyOne(msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, deps: VerifyDeps): Verify9421Result {
+function* verifyOne(
+  msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, deps: StepDeps, suites: readonly SignatureSuite[] | undefined,
+): Steps<Verify9421Result> {
   const names = new Set(p.components.map((c) => c.name.toLowerCase()));
   for (const need of policy.requiredComponents) {
     if (!names.has(need.toLowerCase())) {
@@ -373,9 +448,17 @@ function verifyOne(msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, d
       return { ok: false, code: "ALG_NOT_ALLOWED", reason: `alg ${String(p.params.alg)} is not allowed` };
     }
   }
-  if (policy.body !== undefined) {
-    const want = contentDigest(policy.body);
-    if (lower(msg.headers)["content-digest"] !== want) {
+  // Набор определяет алгоритм подписи, а не заголовок digest: иначе отправитель выбирал бы хэш сам.
+  const suiteAlg = suites && (p.params.alg ?? (p.params.keyid === undefined ? undefined : deps.lookupKey(p.params.keyid)?.alg));
+  const suite = suites?.find((x) => x.alg === suiteAlg);
+  const digest = lower(msg.headers)["content-digest"];
+  if (suite && digest !== undefined && !digest.startsWith(`${suite.digestAlg}=:`)) {
+    return { ok: false, code: "ALG_NOT_ALLOWED", reason: `content-digest is not ${suite.digestAlg}: mixed suite with ${suite.alg}` };
+  }
+  // Набора нет — digest считать нечем; отказ даст проверка ключа и алгоритма ниже, до обращения к проверяющему.
+  if (policy.body !== undefined && (!suites || suite)) {
+    const want = yield* digestStep(policy.body, suite);
+    if (digest !== want) {
       return { ok: false, code: "SIGNATURE_INVALID", reason: "content-digest does not match the body" };
     }
   }
@@ -386,14 +469,15 @@ function verifyOne(msg: SignMessage, p: ParsedSignature, policy: VerifyPolicy, d
   if (!key) return { ok: false, code: "KEY_UNKNOWN", reason: `key ${p.params.keyid} is unknown` };
   if (key.status !== "ACTIVE") return { ok: false, code: "KEY_REVOKED", reason: `key ${p.params.keyid} is ${key.status}` };
 
+  // Набора нет в перечне, либо параметр подписи называет не алгоритм ключа: алгоритм — свойство ключа.
+  if (suites && (!suite || key.alg !== suite.alg)) return { ok: false, code: "ALG_NOT_ALLOWED", reason: `alg ${String(suiteAlg)} is not in the suites or not the alg of the key` };
+
   let base: string;
   try { base = signatureBaseFromParsed(msg, p); }
   catch (e) { return { ok: false, code: "COMPONENT_MISSING", reason: (e as Error).message }; }
 
   const alg = p.params.alg ?? key.alg;
-  const ok = (deps.verifier ?? ed25519Verifier).verify(
-    alg, key.publicKey, Buffer.from(base, "utf8"), Buffer.from(p.signature),
-  );
+  const ok = yield* verifyStep(alg, key.publicKey, Buffer.from(base, "utf8"), Buffer.from(p.signature), suite);
   if (!ok) return { ok: false, code: "SIGNATURE_INVALID", reason: "signature does not verify" };
 
   if (deps.seenNonce && p.params.nonce !== undefined && deps.seenNonce(p.params.nonce)) {
@@ -407,6 +491,13 @@ export function verifyResponse(
   res: SignMessage, request: SignMessage, policy: VerifyPolicy, deps: VerifyDeps,
 ): Verify9421Result {
   return verifyMessage({ ...res, related: request }, policy, deps);
+}
+
+/** Как `verifyResponse`, для проверяющего, который отвечает не сразу (К31). */
+export async function verifyResponseAsync(
+  res: SignMessage, request: SignMessage, policy: VerifyPolicy, deps: AsyncVerifyDeps,
+): Promise<Verify9421Result> {
+  return verifyMessageAsync({ ...res, related: request }, policy, deps);
 }
 
 /** Состав полей по умолчанию для обращений агента к Платформе — **не** константа профиля, а наш выбор по умолчанию. */
