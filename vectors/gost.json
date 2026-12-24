@@ -1,0 +1,71 @@
+{
+  "why": "ГОСТ Р 34.10-2012 (256), набор параметров CryptoPro-A; подпись s‖r, 64 байта; хэш — порядок байтов RFC 6986. Закрытого ключа в файле нет.",
+  "suite": {
+    "alg": "gost3410-2012-256",
+    "digest_alg": "gost3411-2012-256"
+  },
+  "key": {
+    "kid": "fleN4RkiXTIK3i16Uwd0RfKvGOl2LVXfkTmp8txjCDQ",
+    "public_key": "MGYwHwYIKoUDBwEBAQEwEwYHKoUDAgIjAQYIKoUDBwEBAgIDQwAEQBpTdb0uZqcZ74SOAv2CROK3WWztskG6IvT3NxfpogZGNBU22/F2jHYAWJV3JFvajGmDrJScYkUSXVmzxdOqv0s="
+  },
+  "hashes": [
+    {
+      "input": "",
+      "hash": "3f539a213e97c802cc229d474c6aa32a825a360b2a933a949fd925208d9ce1bb"
+    },
+    {
+      "input": "012345678901234567890123456789012345678901234567890123456789012",
+      "hash": "9d151eefd8590b89daa6ba6cb74af9275dd051026bb149a452fd84e5e57b5500"
+    },
+    {
+      "input": "[\"я\",{\"z\":null,\"ю\":[1,2]}]",
+      "hash": "3882f95eba1b8d52c3796ab70ee94ea098baaa369708d160766fafb161673f6f"
+    }
+  ],
+  "journal": {
+    "chain": "mandates:client-42",
+    "genesis": "c8aacf3aee895c7b18e82e2543b802ba920080e35aa0fb53390252f78679b9ea",
+    "entries": [
+      {
+        "seq": 1,
+        "at": "2026-12-24T00:00:00.000Z",
+        "kind": "mandate",
+        "ref": "MND-1",
+        "parent_ref": null,
+        "payload": {
+          "amount_limit": 500000
+        },
+        "prev_hash": "c8aacf3aee895c7b18e82e2543b802ba920080e35aa0fb53390252f78679b9ea",
+        "hash": "6098719e13c6c58775c50497c418b3127974fab405c78f8d8be4d9596f812148"
+      },
+      {
+        "seq": 2,
+        "at": "2026-12-24T00:00:00.000Z",
+        "kind": "mandate",
+        "ref": "MND-2",
+        "parent_ref": "MND-1",
+        "payload": {
+          "amount_limit": 189000
+        },
+        "prev_hash": "6098719e13c6c58775c50497c418b3127974fab405c78f8d8be4d9596f812148",
+        "hash": "09e1f6bf8f76021617ccff40cfa97fd4bb009a9d97831f1113c2aa3e23b78704"
+      }
+    ]
+  },
+  "http_message": {
+    "request": {
+      "method": "POST",
+      "scheme": "https",
+      "authority": "platform.example",
+      "path": "/pao/v1/orders",
+      "agent_code": "nspk:agent:buyref-01:v3",
+      "body": "{\"amount\":189000,\"currency\":\"RUB\"}"
+    },
+    "created": 1798070400,
+    "nonce": "n-gost-1",
+    "content_digest": "gost3411-2012-256=:M2MvXxFcTMCGiPL3a3I4vmONf+ogfNeCYYrhuwX8hHo=:",
+    "signature_base": "\"@method\": POST\n\"@target-uri\": https://platform.example/pao/v1/orders\n\"x-agent-code\": nspk:agent:buyref-01:v3\n\"content-digest\": gost3411-2012-256=:M2MvXxFcTMCGiPL3a3I4vmONf+ogfNeCYYrhuwX8hHo=:\n\"@signature-params\": (\"@method\" \"@target-uri\" \"x-agent-code\" \"content-digest\");created=1798070400;nonce=\"n-gost-1\";keyid=\"fleN4RkiXTIK3i16Uwd0RfKvGOl2LVXfkTmp8txjCDQ\";alg=\"gost3410-2012-256\"",
+    "signature_input": "sig1=(\"@method\" \"@target-uri\" \"x-agent-code\" \"content-digest\");created=1798070400;nonce=\"n-gost-1\";keyid=\"fleN4RkiXTIK3i16Uwd0RfKvGOl2LVXfkTmp8txjCDQ\";alg=\"gost3410-2012-256\"",
+    "signature": "sig1=:gzxZH4QZ7viEO1ct/1hTkHkbbBVO38tArGqOGnA1AV1wptzT+gnyR4nr0XtQpn2wH0AebzFKY3FEmTh+CZcU7A==:"
+  }
+}
