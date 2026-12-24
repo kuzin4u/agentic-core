@@ -21,12 +21,12 @@ interface ChainOfHash { readonly alg: string; readonly genesis: string }
 export class PgJournalStore implements AsyncJournalStore {
   readonly genesis: string;
   readonly hashAlg?: string | undefined;
-  /** Имя цепочки в таблице; у цепочки не на SHA-256 в нём записан алгоритм. */
-  private readonly stored: string;
+  /** Имя цепочки в таблице — для ссылок на `core_journal`; у цепочки не на SHA-256 в нём записан алгоритм. */
+  readonly storedChain: string;
 
   constructor(private client: SqlClient, readonly chain: string, own?: ChainOfHash) {
     this.genesis = own ? own.genesis : chainGenesis(chain);
-    this.stored = own ? `${chain}#${own.alg}` : chain;
+    this.storedChain = own ? `${chain}#${own.alg}` : chain;
     if (own) this.hashAlg = own.alg;
   }
 
@@ -40,7 +40,7 @@ export class PgJournalStore implements AsyncJournalStore {
   }
 
   async last(): Promise<JournalEntry | undefined> {
-    const r = await this.client.query<Row>(`SELECT ${COLS} FROM core_journal WHERE chain = $1 ORDER BY seq DESC LIMIT 1`, [this.stored]);
+    const r = await this.client.query<Row>(`SELECT ${COLS} FROM core_journal WHERE chain = $1 ORDER BY seq DESC LIMIT 1`, [this.storedChain]);
     return r.rows[0] && toEntry(r.rows[0]);
   }
 
@@ -48,7 +48,7 @@ export class PgJournalStore implements AsyncJournalStore {
     try {
       await this.client.query(
         `INSERT INTO core_journal (chain, ${COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [this.stored, e.seq, e.at, e.kind, e.ref, e.parent_ref, canonicalJson(e.payload), e.prev_hash, e.hash],
+        [this.storedChain, e.seq, e.at, e.kind, e.ref, e.parent_ref, canonicalJson(e.payload), e.prev_hash, e.hash],
       );
     } catch (err) {
       if ((err as { code?: string }).code === UNIQUE_VIOLATION) throw new JournalAppendConflict(e.seq);
@@ -58,7 +58,7 @@ export class PgJournalStore implements AsyncJournalStore {
 
   /** ORDER BY seq обязателен: verify() проверяет записи в порядке выдачи и не сортирует сам (ревью #19, К2.3г). */
   async all(): Promise<readonly JournalEntry[]> {
-    const r = await this.client.query<Row>(`SELECT ${COLS} FROM core_journal WHERE chain = $1 ORDER BY seq`, [this.stored]);
+    const r = await this.client.query<Row>(`SELECT ${COLS} FROM core_journal WHERE chain = $1 ORDER BY seq`, [this.storedChain]);
     return r.rows.map(toEntry);
   }
 }

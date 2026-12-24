@@ -82,6 +82,7 @@ describe("журнал с хэшем набора", () => {
     expect([plain.genesis, plain.hashAlg]).toEqual([chainGenesis("A"), undefined]);
     const s = await PgJournalStore.withHash(client, "A", own);
     expect([s.genesis, s.hashAlg]).toEqual([await chainGenesisWith(own, "A"), own.alg]);
+    expect([plain.storedChain, s.storedChain]).toEqual(["A", "A#test-hash"]);
     expect(() => new AsyncHashChainJournal(s, at)).toThrow(JournalHashMismatch);
     const j = new AsyncHashChainJournal(s, at, 5, own);
     await j.append("k", "R-1", { n: 1 });
