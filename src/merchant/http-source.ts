@@ -24,13 +24,11 @@ function maxAge(header: string | null): number | undefined {
 
 /**
  * Источник каталога по адресу `/.well-known/agent-keys` платформы. Только `https`: по открытому каналу каталог подменят, и магазин
- * примет чужой ключ. `http` — лишь на `127.0.0.1`, для испытаний. Перенаправления не выполняются по той же причине.
+ * примет чужой ключ. Перенаправления не выполняются по той же причине. Испытания без сертификата — своей функцией вместо этой.
  */
 export function httpAgentKeys(url: string, o: HttpAgentKeysOptions = {}): AgentKeySource {
   const target = new URL(url);
-  if (target.protocol !== "https:" && !(target.protocol === "http:" && target.hostname === "127.0.0.1")) {
-    throw new TypeError("каталог ключей агентов: только https (http — лишь на 127.0.0.1)");
-  }
+  if (target.protocol !== "https:") throw new TypeError("каталог ключей агентов: только https");
   if (target.username !== "" || target.password !== "") throw new TypeError("каталог ключей агентов: вход в адресе не допускается");
   const timeoutMs = o.timeoutMs ?? 3000;
   const maxBytes = o.maxBytes ?? 8 * 1024 * 1024;
