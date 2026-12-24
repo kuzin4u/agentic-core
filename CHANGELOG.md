@@ -8,7 +8,7 @@
 
 - `SignatureSuite`, `ED25519_SHA256`, поле `suites`: подпись одного стандарта с хэшем другого отклоняется.
 - `signMessageAsync`, `signResponseAsync`, `verifyMessageAsync`, `verifyResponseAsync`; `verifyRequestAsync` и `verifyRequestCompatAsync` ждут асинхронного проверяющего. Недоступность службы — исключение, `nonce` не расходуется.
-- Журнал с хэшем набора: `JournalHash`, `chainGenesisWith`, `entryHashWith`, `suiteJournalHash`, `hashAlg` у хранилища.
+- Журнал с хэшем набора: `JournalHash`, `chainGenesisWith`, `entryHashWith`, `entryHashesWith`, `suiteJournalHash`, `hashAlg` у хранилища.
 - `vectors/gost.json` — контрольные примеры ГОСТ; `vectors.json` и его номер прежние.
 
 **Что проверить потребителю.** Свой `Verifier` обязан возвращать ровно `true`, как и объявлено в типе: другая «истина» больше не принимается.

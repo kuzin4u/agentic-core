@@ -43,6 +43,25 @@ describe("журнал с хэшем набора", () => {
     expect((await j.extract("R-1")).map((e) => e.ref)).toEqual(["R-1", "R-2"]);
   });
 
+  it("длинная цепочка: записи хэшируются разом, но не больше 16; изменённая находится на своём месте", async () => {
+    const store = new AsyncMemoryJournalStore("g", own.alg);
+    const writer = new AsyncHashChainJournal(store, at, 5, own);
+    for (let i = 1; i <= 40; i++) await writer.append("k", `R-${i}`, { n: i });
+    let now = 0;
+    let most = 0;
+    const slow: JournalHash = { alg: own.alg, hash: async (d) => {
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 1));
+      now--;
+      return own.hash(d);
+    } };
+    expect(await new AsyncHashChainJournal(store, at, 5, slow).verify()).toEqual({ ok: true });
+    expect(most).toBe(16);
+    const rows = [...(await store.all())];
+    rows[29] = { ...rows[29]!, payload: { n: 0 } };
+    expect(await new AsyncHashChainJournal(fixed(rows, store), at, 5, slow).verify()).toEqual({ ok: false, brokenAt: 30 });
+  });
+
   it("два вида в одной цепочке — нарушение на первой чужой записи", async () => {
     const { store, j } = await chain();
     const last = (await store.last())!;

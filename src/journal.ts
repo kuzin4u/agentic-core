@@ -104,6 +104,18 @@ export async function entryHashWith(h: JournalHash, e: Omit<JournalEntry, "hash"
   return hashHex(h, entryText(e));
 }
 
+/** Сколько записей хэшируется одновременно: хэш считает служба, и по одной длинная цепочка проверялась бы слишком долго. */
+const HASH_PARALLEL = 16;
+
+/** Хэши записей, в том же порядке. Запись хэшируется сама по себе, поэтому порядок счёта не важен, важен порядок сверки. */
+export async function entryHashesWith(h: JournalHash, entries: readonly Omit<JournalEntry, "hash">[]): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < entries.length; i += HASH_PARALLEL) {
+    out.push(...(await Promise.all(entries.slice(i, i + HASH_PARALLEL).map((e) => entryHashWith(h, e)))));
+  }
+  return out;
+}
+
 /** Как `chainGenesis`, хэшем цепочки: начала одной и той же цепочки у разных алгоритмов разные. */
 export async function chainGenesisWith(h: JournalHash, chain: string): Promise<string> {
   return hashHex(h, "core_journal:" + chain);
@@ -187,9 +199,11 @@ export class AsyncHashChainJournal {
     if (anchor && !(Number.isInteger(anchor.seq) && anchor.seq >= 1)) throw new RangeError(`JOURNAL_ANCHOR_INVALID: seq ${anchor.seq}, нужен целый seq ≥ 1`);
     let prev = this.genesis;
     let seq = 0;
-    for (const e of await this.store.all()) {
+    const entries = await this.store.all();
+    const own = this.chainHash && (await entryHashesWith(this.chainHash, entries));
+    for (const [i, e] of entries.entries()) {
       const { hash, ...rest } = e;
-      if (e.seq !== seq + 1 || e.prev_hash !== prev || (await this.hashOf(rest)) !== hash) return { ok: false, brokenAt: e.seq };
+      if (e.seq !== seq + 1 || e.prev_hash !== prev || (own ? own[i] : entryHash(rest)) !== hash) return { ok: false, brokenAt: e.seq };
       if (anchor && e.seq === anchor.seq && hash !== anchor.hash) return { ok: false, brokenAt: anchor.seq };
       prev = hash;
       seq = e.seq;

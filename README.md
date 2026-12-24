@@ -178,7 +178,7 @@ const r = await verifyRequestCompatAsync(msg, policy, { lookupKey, nowSec, suite
 - **Смешанный набор отклоняется** — подпись ГОСТ с SHA-256 тела и наоборот. Проверка включается полем `suites`; без него всё как прежде.
 - **`false` — только «не сошлась».** Служба недоступна — бросайте исключение: оно дойдёт до вас, и вы ответите «повторите», а не «подпись неверна».
 - **Одно обращение может стоить до девяти вызовов службы:** один хэш тела и до восьми подписей. Предел числа обращений ставьте до проверки.
-- **Журнал:** `new AsyncHashChainJournal(store, now, 5, suiteJournalHash(gost))`. Хранилище в PostgreSQL — `await PgJournalStore.withHash(client, chain, suiteJournalHash(gost))`: алгоритм записан в имени цепочки в таблице. Цепочка одного алгоритма другим не продолжается и не проверяется.
+- **Журнал:** `new AsyncHashChainJournal(store, now, 5, suiteJournalHash(gost))`. Хранилище в PostgreSQL — `await PgJournalStore.withHash(client, chain, suiteJournalHash(gost))`: алгоритм записан в имени цепочки в таблице. Цепочка одного алгоритма другим не продолжается и не проверяется. Проверка хэширует до 16 записей одновременно; своя свёртка — через `entryHashesWith`.
 - **Контрольные примеры ГОСТ** — `vectors/gost.json`; проверить их своей службой — `vectors/gost.mjs`.
 
 ## Слабые ключи Ed25519 (К10, с v0.3.0)
