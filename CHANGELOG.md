@@ -7,7 +7,8 @@
 **Смысл:** магазин подключает приём оплаты от агентов одним пакетом. Только добавление.
 
 - `/merchant`: `acceptPayment` с портами `find`, `claim` и необязательным `payable`, `refusalReply`, `MERCHANT_PAYMENT_DIAG`.
-- `/merchant`: `acceptConfirmation` — подтверждение покупки человеком (К34).
+- `/merchant`: `acceptConfirmation`, `holdPayment` — подтверждение покупки человеком (К34).
+- `examples/merchant` — магазин на одном файле (К35).
 - `/merchant`: `httpAgentKeys` — чтение каталога ключей по HTTPS.
 
 ## v0.17.0 — не выпущен — продавец проверяет подпись по ГОСТ (К32)

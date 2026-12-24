@@ -151,6 +151,7 @@ describe("подтверждение человеком через магази�
   });
 
   it("негодные деньги заказа и негодный ответ захвата — исключение", async () => {
+    await expect(shop({ ...ORDER, held: { ...HELD, amount: "340000" as unknown as number } }).accept()).rejects.toThrow(RangeError);
     await expect(shop({ ...ORDER, amount: 0, held: { ...HELD, amount: 0 } }).accept()).rejects.toThrow(RangeError);
     await expect(acceptConfirmation(agent(), call(), { find: async () => ORDER, now: () => T0, claim: async () => 1 as unknown as boolean })).rejects.toThrow(TypeError);
   });

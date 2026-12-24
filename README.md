@@ -338,8 +338,10 @@ reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome, held)
   - **Агент приносит `{"confirmation_ref": "…"}`** — вызовите `acceptConfirmation(v, req, { find, claim })`. `find` отдаёт заказ с `held`; `held.state`: `WAITING` — ждёт, `PAYING` — оплачивается, `SETTLED` — `PAID` или `DECLINED`.
   - **`claim` одной командой:** `UPDATE orders SET status = 'PAYING', applied_ref = $2 WHERE id = $1 AND status = 'AWAITING_CONFIRMATION' AND applied_ref IS NULL AND expires_at > now() AND amount = $3 AND currency = $4`.
   - **Итог:** `authorize` — отправьте задание эквайреру, `settled` — ответьте заказом из результата. Второй `CONFIRMATION_REQUIRED` — уже отказ, `DECLINED`.
-  - **Срок вышел** — переводите заказ в `DECLINED` сами, иначе агент вечно видит «ждёт». После любого решения сотрите сохранённый пакет: в нём реквизит. В журнал и в ответы его не писать.
-  - **Задание точно не ушло** — верните `AWAITING_CONFIRMATION` и `applied_ref = NULL`, срок прежний. Без `NULL` не пройдёт и та же ссылка.
+  - **Срок вышел** — переводите заказ в `DECLINED` сами, иначе агент вечно видит «ждёт»: `UPDATE orders SET status = 'DECLINED', held_package = NULL WHERE status = 'AWAITING_CONFIRMATION' AND expires_at <= now()`. Без условия на состояние команда отклонит заказ, который уже оплачивается. Решение эквайрера записывайте только из `PAYING`.
+  - **После любого решения сотрите сохранённый пакет:** в нём реквизит. Пакет и ссылку держите только в `held`: из `settled` он вынут, прочие поля заказа — нет. В журнал их не писать.
+  - **Задание точно не ушло** — верните `AWAITING_CONFIRMATION` и `applied_ref = NULL`, срок прежний; агенту — 503 `UPSTREAM_UNAVAILABLE`: операции не было. Без `NULL` не пройдёт и та же ссылка.
+- **Пример магазина (К35)** — `examples/merchant/shop.mjs`: один файл без сторонних библиотек, заказы в памяти. Показ: `node examples/merchant/demo.mjs run` в папке, где пакет установлен.
 - **`httpAgentKeys` (К33, с v0.18.0).** Только `https`, без перенаправлений; предел времени 3 с, тела 8 МиБ.
 
 - **Результат `verify(req)`.** `{ kind: "agent", agentCode, kid }`, `{ kind: "refused", code }` или `{ kind: "unsigned" }`. Последний — обращение человека: продавец обслуживает его по своим правилам. Он возможен **только если нет ни одного** из заголовков `x-agent-code`, `signature`, `signature-input`, `content-digest`. Есть хотя бы один, а подпись неполна — `SIGNATURE_INVALID`.

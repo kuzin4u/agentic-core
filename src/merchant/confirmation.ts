@@ -86,6 +86,8 @@ export async function acceptConfirmation<O extends ConfirmableOrder>(
   const now = (ports.now ?? Date.now)();
   // `!(… < …)`: негодный срок в записи — «вышел», а не «ждёт вечно».
   if (held.state !== "WAITING" || held.applied_ref !== null || !(now < held.expires_at_ms)) return refused("ORDER_NOT_PAYABLE");
+  // Строка из базы вместо числа молча отказывала бы в каждом подтверждении.
+  if (!Number.isSafeInteger(held.amount)) throw new RangeError("сумма ожидания — целое число минимальных единиц");
   if (held.amount !== order.amount || held.currency !== order.currency) return refused("ORDER_NOT_PAYABLE");
   const pkg = storedPackage(order, held);
   const money = checkedMoney(order);
