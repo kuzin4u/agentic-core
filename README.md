@@ -160,6 +160,27 @@ const r = await verifyRequestCompatAsync(msg, policy, { lookupKey, nowSec }, {
   § 2.4), опубликованная подпись `sig-b26` проверяется открытым ключом `test-key-ed25519`. Закрытого ключа
   эталона в репозитории нет.
 
+## Набор «подпись + хэш» и служба подписи (К31, с v0.16.0)
+
+Если подпись считает не `node:crypto`, а отдельная служба (так устроен ГОСТ), нужны вызовы, которые её ждут, не останавливая остальные запросы: `signMessageAsync`, `signResponseAsync`, `verifyMessageAsync`, `verifyResponseAsync`; `verifyRequestAsync` и `verifyRequestCompatAsync` принимают асинхронного проверяющего. Порядок проверок и коды — те же, что у синхронных.
+
+```ts
+import { ED25519_SHA256, verifyRequestCompatAsync, type SignatureSuite } from "@kuzin4u/agentic-core";
+
+const gost: SignatureSuite = {
+  alg: "gost3410-2012-256", digestAlg: "gost3411-2012-256",
+  hash: (data) => service.hash(data),
+  verify: (publicKey, data, sig) => service.verify(publicKey, data, sig),
+};
+const r = await verifyRequestCompatAsync(msg, policy, { lookupKey, nowSec, suites: [ED25519_SHA256, gost] }, options);
+```
+
+- **Смешанный набор отклоняется** — подпись ГОСТ с SHA-256 тела и наоборот. Проверка включается полем `suites`; без него всё как прежде.
+- **`false` — только «не сошлась».** Служба недоступна — бросайте исключение: оно дойдёт до вас, и вы ответите «повторите», а не «подпись неверна».
+- **Одно обращение может стоить до девяти вызовов службы:** один хэш тела и до восьми подписей. Предел числа обращений ставьте до проверки.
+- **Журнал:** `new AsyncHashChainJournal(store, now, 5, suiteJournalHash(gost))`. Хранилище в PostgreSQL — `await PgJournalStore.withHash(client, chain, suiteJournalHash(gost))`: алгоритм записан в имени цепочки в таблице. Цепочка одного алгоритма другим не продолжается и не проверяется. Проверка хэширует до 16 записей одновременно; своя свёртка — через `entryHashesWith`.
+- **Контрольные примеры ГОСТ** — `vectors/gost.json`; проверить их своей службой — `vectors/gost.mjs`.
+
 ## Слабые ключи Ed25519 (К10, с v0.3.0)
 
 `isWeakEd25519(x: Buffer)` — 32 байта точки: слабый — неканоническая запись, точка не на кривой или малого порядка. `ed25519Verifier` такие ключи отвергает сам; функция — для реестров ключей у потребителей. Векторы — раздел `ed25519_weak_keys`.
