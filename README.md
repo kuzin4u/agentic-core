@@ -295,26 +295,42 @@ const r = await checkLiveOffer(product, { sku: product.sku, quantity: 2, region:
 
 ## Набор продавца (К25, с v0.13.0)
 
-`@kuzin4u/agentic-core/merchant` проверяет у продавца обращение агента покупателя и пакет агентской оплаты (РП22 платформы, MERCHANT-API §3). Основной вход его не реэкспортирует. HTTP в ядре нет: каталог ключей читает потребитель.
+`@kuzin4u/agentic-core/merchant` проверяет у продавца обращение агента покупателя и пакет агентской оплаты (РП22 платформы, MERCHANT-API §3). Основной вход его не реэкспортирует. Каталог ключей читает `httpAgentKeys` (с v0.18.0) или ваша функция.
 
 ```ts
-import { MerchantAgentVerifier, acquirerMetadata, MERCHANT_DIAG } from "@kuzin4u/agentic-core/merchant";
+import { acceptPayment, httpAgentKeys, MerchantAgentVerifier, refusalReply } from "@kuzin4u/agentic-core/merchant";
 import { PgNonceStore } from "@kuzin4u/agentic-core";
 
 const v = new MerchantAgentVerifier(
-  async () => {                                  // порт AgentKeySource
-    const r = await fetch("https://<платформа>/.well-known/agent-keys");
-    if (!r.ok) throw new Error(String(r.status));
-    const m = /max-age=(\d+)/.exec(r.headers.get("cache-control") ?? "");
-    return { body: await r.json(), ...(m ? { maxAgeSec: Number(m[1]) } : {}) };
-  },
+  httpAgentKeys("https://<платформа>/.well-known/agent-keys"),
   // SKEW_SEC — signature_skew_sec Платформы; retainMs ≥ 2 × SKEW_SEC × 1000
   { skewSec: SKEW_SEC, nonces: new PgNonceStore(sql, "merchant", { retainMs: 2 * SKEW_SEC * 1000, skewSec: SKEW_SEC }) },
 );
-const r = await v.verifyPackage({ method, path, query, headers, body: bytes }); // body — байты как пришли
-if (r.kind === "package") toAcquirer(acquirerMetadata(r.package));            // aoi — в авторизацию (ПИ-2)
-else showOperator(MERCHANT_DIAG[r.code]);
+const r = await acceptPayment(v, { method, path, query, headers, body: bytes }, { // body — байты как пришли
+  // заказ магазина: order_ref, agent_code, cart_mandate_id, amount (число, не строка), currency
+  find: () => orders.byId(orderId),
+  // одной командой; true — затронута одна строка:
+  // UPDATE orders SET status = 'PAYING' WHERE id = $1 AND status = 'CREATED' AND amount = $2 AND currency = $3
+  claim: (order) => orders.startPaying(order),
+});
+if (r.kind === "refused") return reply(refusalReply(r.code));                // статус и тело {code}
+let outcome;
+try {
+  outcome = await acquirer.authorize(r.task);                                // сумма — из заказа, признак aoi — из пакета
+} catch {
+  // Исход неизвестен: деньги могли уйти. Заказ остаётся PAYING, его разберёт сверка с эквайрером. Не 503: он означал бы «операции не было».
+  return reply({ status: 502 });
+}
+reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome) }); // заказ: PAID или DECLINED
 ```
+
+- **`acceptPayment` (К33, с v0.18.0).** Проверяет обращение, заказ и пакет. На один заказ выдаёт задание эквайреру не больше одного раза. Только проверить пакет — `v.verifyPackage(req)`.
+  - **Не освобождайте заказ, если эквайрер не ответил.** Деньги могли уйти, и следующий пакет спишет их второй раз. Освободить можно, когда задание точно не ушло или эквайрер подтвердил, что операции нет.
+  - **Заказы, застрявшие в `PAYING`** (магазин упал, ответ базы или эквайрера потерялся), разбирайте сверкой с эквайрером: сами они не освободятся.
+  - **502 без тела** говорит агенту: исход неизвестен. Он узнаёт его чтением заказа или событием Платформы.
+  - Отказ «нужно подтверждение человеком» пример записывает как `DECLINED`: ожидание подтверждения в набор пока не входит.
+  - Исключение портов или набора ГОСТ — ответьте 503. `nonce` мог быть израсходован: агент повторяет запрос с **новой** подписью.
+- **`httpAgentKeys` (К33, с v0.18.0).** Только `https`, без перенаправлений; предел времени 3 с, тела 8 МиБ.
 
 - **Результат `verify(req)`.** `{ kind: "agent", agentCode, kid }`, `{ kind: "refused", code }` или `{ kind: "unsigned" }`. Последний — обращение человека: продавец обслуживает его по своим правилам. Он возможен **только если нет ни одного** из заголовков `x-agent-code`, `signature`, `signature-input`, `content-digest`. Есть хотя бы один, а подпись неполна — `SIGNATURE_INVALID`.
 - **Порядок проверки.**
@@ -339,7 +355,7 @@ else showOperator(MERCHANT_DIAG[r.code]);
 - **ГОСТ (К32, с v0.17.0).** Настройка `gost` — набор `gost3410-2012-256`: `hash` и `verify` поверх вашей криптографической библиотеки. Закрытых ключей не нужно.
   - `gostDigest` — хэш тела у агента с ключом ГОСТ: `sha-256` (по умолчанию, как в ПАО сейчас) или `suite`.
   - Набор недоступен — `verify` бросает исключение: ответьте 503, то же обращение можно повторить.
-  - Ключ в каталоге — `kty: "EC"`, `crv: "G01-256A"`, `alg: "GS256"`. Каталог Платформы такие ключи пока не публикует.
+  - Ключ в каталоге — `kty: "EC"`, `crv: "G01-256A"`, `alg: "GS256"`. Это черновик IETF, его срок истёк 24.12.2026: запись может измениться. Каталог Платформы такие ключи пока не публикует.
 - **Ограничения.**
   - `payload.valid_to` — строка без проверки даты, как у платформы; к пересмотру по К20.
   - Без настройки `gost` ключи ГОСТ пропускаются: для набора они — неизвестный `kid`.
