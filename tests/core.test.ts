@@ -97,6 +97,20 @@ describe("векторы: разделы", () => {
   it("каждый раздел vectors.json прогоняется — неизвестный раздел красный (К20 п. 3)", () => {
     expect(Object.keys(V)).toEqual(VECTOR_SECTIONS);
   });
+
+  // Карточка #64 (находка окна Б Платформы): README перечислял разделы вручную и ни с чем не сверялся, поэтому
+  // `http_signature`, добавленный в v0.15.1, в перечень не попал. Потребитель читает именно README, и расхождение
+  // обходилось ему молчаливой дырой в прогоне. Сверяется **перечень целиком**, а не наличие одного имени: проверка
+  // «в тексте есть http_signature» прошла бы и тогда, когда следующий раздел снова забудут.
+  it("перечень разделов в README совпадает с файлом векторов (#64)", () => {
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const line = readme.split("\n").find((l) => l.includes("vectors/vectors.json") && l.includes("Разделы:"));
+    expect(line, "в README нет строки с перечнем разделов").toBeDefined();
+    // имена разделов в строке — в обратных кавычках, в порядке перечисления
+    const listed = [...line!.matchAll(/`([a-z0-9_]+)`/g)].map((m) => m[1]).filter((n) => n !== "vectors.json");
+    // `version` — служебный ключ файла, а не раздел: в перечне README его нет и быть не должно
+    expect(listed).toEqual(VECTOR_SECTIONS.filter((s) => s !== "version"));
+  });
 });
 
 describe("удержания: резерв → закрепление → освобождение", () => {
