@@ -298,7 +298,7 @@ const r = await checkLiveOffer(product, { sku: product.sku, quantity: 2, region:
 `@kuzin4u/agentic-core/merchant` проверяет у продавца обращение агента покупателя и пакет агентской оплаты (РП22 платформы, MERCHANT-API §3). Основной вход его не реэкспортирует. Каталог ключей читает `httpAgentKeys` (с v0.18.0) или ваша функция.
 
 ```ts
-import { acceptPayment, httpAgentKeys, MerchantAgentVerifier, refusalReply } from "@kuzin4u/agentic-core/merchant";
+import { acceptPayment, holdPayment, httpAgentKeys, MerchantAgentVerifier, refusalReply } from "@kuzin4u/agentic-core/merchant";
 import { PgNonceStore } from "@kuzin4u/agentic-core";
 
 const v = new MerchantAgentVerifier(
@@ -321,15 +321,25 @@ try {
   // Исход неизвестен: деньги могли уйти. Заказ остаётся PAYING, его разберёт сверка с эквайрером. Не 503: он означал бы «операции не было».
   return reply({ status: 502 });
 }
-reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome) }); // заказ: PAID или DECLINED
+// Решение записывается одной командой: PAID, DECLINED или AWAITING_CONFIRMATION вместе с held
+const held = !outcome.approved && outcome.reason === "CONFIRMATION_REQUIRED" ? holdPayment(r.task, Date.now() + ORDER_HOLD_MS) : null;
+reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome, held) }); // вид заказа для агента — без held
 ```
 
 - **`acceptPayment` (К33, с v0.18.0).** Проверяет обращение, заказ и пакет. На один заказ выдаёт задание эквайреру не больше одного раза. Только проверить пакет — `v.verifyPackage(req)`.
   - **Не освобождайте заказ, если эквайрер не ответил.** Деньги могли уйти, и следующий пакет спишет их второй раз. Освободить можно, когда задание точно не ушло или эквайрер подтвердил, что операции нет.
   - **Заказы, застрявшие в `PAYING`** (магазин упал, ответ базы или эквайрера потерялся), разбирайте сверкой с эквайрером: сами они не освободятся.
   - **502 без тела** говорит агенту: исход неизвестен. Он узнаёт его чтением заказа или событием Платформы.
-  - Отказ «нужно подтверждение человеком» пример записывает как `DECLINED`: ожидание подтверждения в набор пока не входит.
+  - Отказ эквайрера с кодом `CONFIRMATION_REQUIRED` — не `DECLINED`: заказ ждёт, см. ниже.
   - Исключение портов или набора ГОСТ — ответьте 503. `nonce` мог быть израсходован: агент повторяет запрос с **новой** подписью.
+- **`acceptConfirmation` (К34, с v0.18.0)** — покупку подтверждает человек.
+  - **Состояние заказа — один столбец на обе оплаты:** `CREATED → PAYING → AWAITING_CONFIRMATION → PAYING → PAID / DECLINED`. С двумя столбцами ссылка и новый пакет разом дали бы две оплаты.
+  - **Эквайрер ответил `CONFIRMATION_REQUIRED`** на первую оплату — запишите `AWAITING_CONFIRMATION` и `holdPayment(r.task, срок)` одной командой. Срок — от этого мгновения.
+  - **Агент приносит `{"confirmation_ref": "…"}`** — вызовите `acceptConfirmation(v, req, { find, claim })`. `find` отдаёт заказ с `held`; `held.state`: `WAITING` — ждёт, `PAYING` — оплачивается, `SETTLED` — `PAID` или `DECLINED`.
+  - **`claim` одной командой:** `UPDATE orders SET status = 'PAYING', applied_ref = $2 WHERE id = $1 AND status = 'AWAITING_CONFIRMATION' AND applied_ref IS NULL AND expires_at > now() AND amount = $3 AND currency = $4`.
+  - **Итог:** `authorize` — отправьте задание эквайреру, `settled` — ответьте заказом из результата. Второй `CONFIRMATION_REQUIRED` — уже отказ, `DECLINED`.
+  - **Срок вышел** — переводите заказ в `DECLINED` сами, иначе агент вечно видит «ждёт». После любого решения сотрите сохранённый пакет: в нём реквизит. В журнал и в ответы его не писать.
+  - **Задание точно не ушло** — верните `AWAITING_CONFIRMATION` и `applied_ref = NULL`, срок прежний. Без `NULL` не пройдёт и та же ссылка.
 - **`httpAgentKeys` (К33, с v0.18.0).** Только `https`, без перенаправлений; предел времени 3 с, тела 8 МиБ.
 
 - **Результат `verify(req)`.** `{ kind: "agent", agentCode, kid }`, `{ kind: "refused", code }` или `{ kind: "unsigned" }`. Последний — обращение человека: продавец обслуживает его по своим правилам. Он возможен **только если нет ни одного** из заголовков `x-agent-code`, `signature`, `signature-input`, `content-digest`. Есть хотя бы один, а подпись неполна — `SIGNATURE_INVALID`.

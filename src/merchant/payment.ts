@@ -40,6 +40,8 @@ export interface AuthorizationTask {
   readonly amount: number;
   readonly currency: string;
   readonly package: PaymentPackage;
+  /** Только у повтора после подтверждения человеком (`acceptConfirmation`): передаётся эквайреру как есть. */
+  readonly confirmation_ref?: string;
 }
 
 export type MerchantPaymentResult<O extends PayableOrder> =
@@ -54,6 +56,19 @@ export type MerchantPaymentResult<O extends PayableOrder> =
   | { readonly kind: "refused"; readonly code: MerchantPaymentCode };
 
 const refused = (code: MerchantPaymentCode): { readonly kind: "refused"; readonly code: MerchantPaymentCode } => ({ kind: "refused", code });
+
+/** Деньги — какими их прочитали: `claim` может изменить сам объект заказа. Негодные — ошибка магазина, а не агента. */
+export function checkedMoney({ order_ref, amount, currency }: PayableOrder): Pick<PayableOrder, "order_ref" | "amount" | "currency"> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("сумма заказа — целое число минимальных единиц больше нуля");
+  if (!isCurrencyCode(currency)) throw new RangeError("валюта заказа — код ISO 4217");
+  return { order_ref, amount, currency };
+}
+
+/** Число строк вместо `true` означало бы: заказ занят, а оплаты нет и не будет. */
+export function checkedClaim(claimed: unknown): boolean {
+  if (typeof claimed !== "boolean") throw new TypeError("claim отвечает true или false");
+  return claimed;
+}
 
 /**
  * Принять пакет оплаты. `authorize` — заказ уже занят; на один заказ задание выдаётся **не больше одного раза**. Чужой заказ неотличим
@@ -75,18 +90,12 @@ export async function acceptPayment<O extends PayableOrder>(
   if (!pkg) return refused("PACKAGE_INVALID");
   if (pkg.aoi.agent_code !== who.agentCode) return refused("PACKAGE_AGENT_MISMATCH");
   if (pkg.order_ref !== order.order_ref || pkg.cart_mandate_id !== order.cart_mandate_id) return refused("PACKAGE_MISMATCH");
-  // Деньги — какими их прочитали: `claim` мог изменить сам объект. Негодные — ошибка магазина, а не агента.
-  const { order_ref, amount, currency } = order;
-  if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("сумма заказа — целое число минимальных единиц больше нуля");
-  if (!isCurrencyCode(currency)) throw new RangeError("валюта заказа — код ISO 4217");
+  const money = checkedMoney(order);
   // Последним: негодный пакет не должен занимать заказ.
-  const claimed: unknown = await ports.claim(order);
-  // Число строк вместо `true` означало бы: заказ занят, а оплаты нет и не будет.
-  if (typeof claimed !== "boolean") throw new TypeError("claim отвечает true или false");
-  if (!claimed) return refused("ORDER_NOT_PAYABLE");
+  if (!checkedClaim(await ports.claim(order))) return refused("ORDER_NOT_PAYABLE");
   return {
     kind: "authorize", order, agentCode: who.agentCode,
-    task: { order_ref, amount, currency, package: pkg },
+    task: { ...money, package: pkg },
     metadata: acquirerMetadata(pkg),
   };
 }

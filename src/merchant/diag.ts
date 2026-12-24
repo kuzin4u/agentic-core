@@ -51,6 +51,11 @@ const own = (code: Exclude<MerchantPaymentCode, MerchantDiagCode>, action: DiagA
 /** Коды `acceptPayment`: прежние и четыре своих. `MERCHANT_DIAG` не меняется: у потребителей его перечень сверен. */
 export const MERCHANT_PAYMENT_DIAG: Readonly<Record<MerchantPaymentCode, DiagEntry>> = {
   ...MERCHANT_DIAG,
+  PACKAGE_INVALID: {
+    ...MERCHANT_DIAG.PACKAGE_INVALID,
+    operator: { ru: `${MERCHANT_DIAG.PACKAGE_INVALID.operator.ru} У подтверждения человеком — нет confirmation_ref строкой до 32 знаков.` },
+    norm: `${MERCHANT_DIAG.PACKAGE_INVALID.norm}; К34`,
+  },
   AGENT_UNIDENTIFIED: own("AGENT_UNIDENTIFIED", "stop", NOT_ACCEPTED,
     "Пакет оплаты прислан без подписи агента: ни одного из заголовков x-agent-code, signature, signature-input, content-digest."),
   ORDER_NOT_FOUND: own("ORDER_NOT_FOUND", "stop", "Магазин не нашёл этот заказ.",
