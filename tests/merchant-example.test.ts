@@ -1,6 +1,6 @@
 // К35: пример магазина. Здесь он работает на исходниках (псевдонимы в vitest.config.ts); из настоящего пакета — в сборке GitHub.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ interface Reply { status: number; body?: { id: string; status: string; amount: n
 interface Agent { agent_code: string; jwk: object; call(host: string, method: string, path: string, value?: unknown): Promise<Reply> }
 type Outcome = { approved: boolean; reason?: string | null };
 interface Example {
-  createShop(o: { keys: () => Promise<{ body: unknown }>; acquirer: { authorize(t: AuthorizationTask): Promise<Outcome> }; host: string; goods: object; holdMs?: number; now?: () => number }): Server;
+  createShop(o: { keys: () => Promise<{ body: unknown }>; acquirer: { authorize(t: AuthorizationTask): Promise<Outcome> }; host: string; goods: object; holdMs?: number; acquirerTimeoutMs?: number; log?: (...a: unknown[]) => void; now?: () => number }): Server;
 }
 interface Demo { demoAgent(code?: string): Agent; demoPackage(agent: string, mandate: string, order: string): object }
 const folder = join(import.meta.dirname, "..", "examples", "merchant");
@@ -27,21 +27,22 @@ afterEach(() => {
 });
 
 /** Магазин на своём порту: имя магазина включает порт, поэтому он сначала занимается, потом магазин создаётся. */
-async function shop(answers: (Outcome | Error)[], holdMs = 60_000) {
+async function shop(answers: unknown[], holdMs = 60_000) {
   const [a, b] = [demoAgent("nspk:agent:a:v1"), demoAgent("nspk:agent:b:v1")];
   const tasks: AuthorizationTask[] = [];
-  const s = { a, b, tasks, host: "", shift: 0 };
+  const s = { a, b, tasks, host: "", shift: 0, logs: [] as unknown[][] };
   const options = {
     keys: async () => ({ body: { keys: [a.jwk, b.jwk] } }),
     acquirer: {
       authorize: async (t: AuthorizationTask) => {
         tasks.push(t);
-        const next = answers.shift() ?? { approved: true };
+        const next = answers.length > 0 ? answers.shift() : { approved: true };
         if (next instanceof Error) throw next;
-        return next;
+        return next as Outcome;
       },
     },
-    goods: { milk: { price: 9_900, currency: "RUB" } }, holdMs, now: () => Date.now() + s.shift,
+    goods: { milk: { price: 9_900, currency: "RUB" } }, holdMs, acquirerTimeoutMs: 300, now: () => Date.now() + s.shift,
+    log: (...a: unknown[]) => void s.logs.push(a),
     get host() { return s.host; },
   };
   const probe = createShop(options);
@@ -114,6 +115,29 @@ describe("пример магазина", () => {
     expect((await s.read(first)).body?.status).toBe("PAYING");
   });
 
+  it("непонятный ответ эквайрера, молчание и сбой записи — исход неизвестен, а не «оплачено» и не «отклонено»", async () => {
+    const strange = [{}, { error: "timeout" }, { approved: "false" }, { approved: 1 }, null, undefined, new Promise(() => {}), Object.assign(new Error("tok_secret"), { name: "PspError" })];
+    const s = await shop([...strange]);
+    for (const [i] of strange.entries()) {
+      const id = await s.order();
+      expect(await s.pay(id), `случай ${i}`).toEqual({ status: 502, body: undefined });
+      expect((await s.read(id)).body?.status).toBe("PAYING");
+      expect((await s.pay(id)).status).toBe(409);
+    }
+    expect(s.logs).toHaveLength(strange.length);
+    expect(JSON.stringify(s.logs)).toContain("PspError");
+    expect(JSON.stringify(s.logs)).not.toContain("tok_secret");
+  });
+
+  it("ответ на создание заказа потерялся: агент находит свой заказ по мандату корзины, чужой — нет", async () => {
+    const s = await shop([]);
+    const id = await s.order();
+    const find = (who: Agent, query = "?cart_mandate_id=mnd_1") => who.call(s.host, "GET", `/orders${query}`) as Promise<{ status: number; body?: { orders?: { id: string }[] } }>;
+    expect((await find(s.a)).body?.orders?.map((o) => o.id)).toEqual([id]);
+    expect((await find(s.b)).body).toEqual({ orders: [] });
+    expect((await find(s.a, "")).status).toBe(422);
+  });
+
   it("чужой агент заказа не видит и не оплатит; человек без подписи, чужое имя магазина и большое тело — отказ", async () => {
     const s = await shop([]);
     const id = await s.order();
@@ -126,8 +150,7 @@ describe("пример магазина", () => {
       request(url, { headers: { host: "other.example" } }, (res) => resolve(res.resume().statusCode)).on("error", reject).end();
     });
     expect(foreign).toBe(421);
-    const big = await fetch(`http://${s.host}/orders`, { method: "POST", body: "x".repeat(70_000) }).then((r) => r.status, () => 413);
-    expect(big).toBe(413);
+    for (const size of [70_000, 5_000_000]) expect((await fetch(`http://${s.host}/orders`, { method: "POST", body: "x".repeat(size) })).status, `${size}`).toBe(413);
     expect(s.tasks).toEqual([]);
   });
 
@@ -151,8 +174,9 @@ describe.runIf(process.env["CI"])("пример магазина из насто
       npm(["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", join(dir, archive)], dir);
       // Кроме самого пакета, магазину ничего не ставится.
       expect(readdirSync(join(dir, "node_modules")).filter((f) => !f.startsWith("."))).toEqual(["@kuzin4u"]);
-      for (const f of ["shop.mjs", "demo.mjs"]) copyFileSync(join(folder, f), join(dir, f));
-      const out = execFileSync(process.execPath, ["demo.mjs", "run"], { cwd: dir, encoding: "utf8", timeout: 30_000 });
+      // Из установленного пакета, а не из репозитория: пример обязан в него входить.
+      cpSync(join(dir, "node_modules/@kuzin4u/agentic-core/examples/merchant"), dir, { recursive: true });
+      const out = execFileSync(process.execPath, ["demo.mjs"], { cwd: dir, encoding: "utf8", timeout: 30_000 });
       expect(out.trim().split("\n")).toEqual(["milk: 9900 RUB — PAID", "phone: 4500000 RUB — AWAITING_CONFIRMATION → PAID", "заданий эквайреру: 3"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

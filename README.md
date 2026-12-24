@@ -314,16 +314,18 @@ const r = await acceptPayment(v, { method, path, query, headers, body: bytes }, 
   claim: (order) => orders.startPaying(order),
 });
 if (r.kind === "refused") return reply(refusalReply(r.code));                // статус и тело {code}
-let outcome;
+let view;
 try {
-  outcome = await acquirer.authorize(r.task);                                // сумма — из заказа, признак aoi — из пакета
+  const outcome = await acquirer.authorize(r.task);                          // сумма — из заказа, признак aoi — из пакета
+  if (typeof outcome?.approved !== "boolean") throw new Error("ответ эквайрера не по форме");
+  // Решение записывается одной командой: PAID, DECLINED или AWAITING_CONFIRMATION вместе с held
+  const held = !outcome.approved && outcome.reason === "CONFIRMATION_REQUIRED" ? holdPayment(r.task, Date.now() + ORDER_HOLD_MS) : null;
+  view = await orders.finish(r.order.order_ref, outcome, held);              // вид заказа для агента — без held
 } catch {
-  // Исход неизвестен: деньги могли уйти. Заказ остаётся PAYING, его разберёт сверка с эквайрером. Не 503: он означал бы «операции не было».
+  // Любой сбой после отправки задания: деньги могли уйти. Заказ остаётся PAYING до сверки. Не 503: он означал бы «операции не было».
   return reply({ status: 502 });
 }
-// Решение записывается одной командой: PAID, DECLINED или AWAITING_CONFIRMATION вместе с held
-const held = !outcome.approved && outcome.reason === "CONFIRMATION_REQUIRED" ? holdPayment(r.task, Date.now() + ORDER_HOLD_MS) : null;
-reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome, held) }); // вид заказа для агента — без held
+reply({ status: 200, body: view });
 ```
 
 - **`acceptPayment` (К33, с v0.18.0).** Проверяет обращение, заказ и пакет. На один заказ выдаёт задание эквайреру не больше одного раза. Только проверить пакет — `v.verifyPackage(req)`.
@@ -331,7 +333,7 @@ reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome, held)
   - **Заказы, застрявшие в `PAYING`** (магазин упал, ответ базы или эквайрера потерялся), разбирайте сверкой с эквайрером: сами они не освободятся.
   - **502 без тела** говорит агенту: исход неизвестен. Он узнаёт его чтением заказа или событием Платформы.
   - Отказ эквайрера с кодом `CONFIRMATION_REQUIRED` — не `DECLINED`: заказ ждёт, см. ниже.
-  - Исключение портов или набора ГОСТ — ответьте 503. `nonce` мог быть израсходован: агент повторяет запрос с **новой** подписью.
+  - Исключение из самого `acceptPayment` (порты, набор ГОСТ) — задания ещё не было, ответьте 503. `nonce` мог быть израсходован: агент повторяет запрос с **новой** подписью.
 - **`acceptConfirmation` (К34, с v0.18.0)** — покупку подтверждает человек.
   - **Состояние заказа — один столбец на обе оплаты:** `CREATED → PAYING → AWAITING_CONFIRMATION → PAYING → PAID / DECLINED`. С двумя столбцами ссылка и новый пакет разом дали бы две оплаты.
   - **Эквайрер ответил `CONFIRMATION_REQUIRED`** на первую оплату — запишите `AWAITING_CONFIRMATION` и `holdPayment(r.task, срок)` одной командой. Срок — от этого мгновения.
@@ -341,7 +343,7 @@ reply({ status: 200, body: await orders.finish(r.order.order_ref, outcome, held)
   - **Срок вышел** — переводите заказ в `DECLINED` сами, иначе агент вечно видит «ждёт»: `UPDATE orders SET status = 'DECLINED', held_package = NULL WHERE status = 'AWAITING_CONFIRMATION' AND expires_at <= now()`. Без условия на состояние команда отклонит заказ, который уже оплачивается. Решение эквайрера записывайте только из `PAYING`.
   - **После любого решения сотрите сохранённый пакет:** в нём реквизит. Пакет и ссылку держите только в `held`: из `settled` он вынут, прочие поля заказа — нет. В журнал их не писать.
   - **Задание точно не ушло** — верните `AWAITING_CONFIRMATION` и `applied_ref = NULL`, срок прежний; агенту — 503 `UPSTREAM_UNAVAILABLE`: операции не было. Без `NULL` не пройдёт и та же ссылка.
-- **Пример магазина (К35)** — `examples/merchant/shop.mjs`: один файл без сторонних библиотек, заказы в памяти. Показ: `node examples/merchant/demo.mjs run` в папке, где пакет установлен.
+- **Пример магазина (К35)** — `examples/merchant/shop.mjs`: один файл без сторонних библиотек, заказы в памяти. Показ: `node node_modules/@kuzin4u/agentic-core/examples/merchant/demo.mjs`.
 - **`httpAgentKeys` (К33, с v0.18.0).** Только `https`, без перенаправлений; предел времени 3 с, тела 8 МиБ.
 
 - **Результат `verify(req)`.** `{ kind: "agent", agentCode, kid }`, `{ kind: "refused", code }` или `{ kind: "unsigned" }`. Последний — обращение человека: продавец обслуживает его по своим правилам. Он возможен **только если нет ни одного** из заголовков `x-agent-code`, `signature`, `signature-input`, `content-digest`. Есть хотя бы один, а подпись неполна — `SIGNATURE_INVALID`.

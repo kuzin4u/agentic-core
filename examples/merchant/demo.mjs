@@ -1,6 +1,7 @@
 // Показ примера: `node demo.mjs` поднимает магазин на 127.0.0.1 и проводит две покупки — обычную и с подтверждением человеком.
 // Агент и эквайрер здесь ненастоящие; ключ агента создаётся на месте и нигде не сохраняется.
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { signMessage } from "@kuzin4u/agentic-core";
 import { okpThumbprint } from "@kuzin4u/agentic-core/merchant";
 import { createShop } from "./shop.mjs";
@@ -20,7 +21,8 @@ export function demoAgent(agent_code = AGENT) {
     const body = value === undefined ? "" : JSON.stringify(value);
     const headers = { "x-agent-code": agent_code };
     // Магазин за TLS, поэтому подписывается https; в показе TLS нет.
-    const signed = signMessage({ method, scheme: "https", authority: host, path, headers: { ...headers, host } }, signer, {
+    const [bare, query] = path.split("?");
+    const signed = signMessage({ method, scheme: "https", authority: host, path: bare, ...(query === undefined ? {} : { query }), headers: { ...headers, host } }, signer, {
       components: ["@method", "@target-uri", "x-agent-code", "content-digest"].map((name) => ({ name })), body, nonce: randomUUID(), created: Math.floor(Date.now() / 1000),
     });
     const res = await fetch(`http://${host}${path}`, { method, headers: { ...headers, ...signed }, ...(value === undefined ? {} : { body }) });
@@ -71,4 +73,5 @@ async function main() {
     await new Promise((r) => shop.close(r));
   }
 }
-if (process.argv[2] === "run") await main();
+// Запущен сам, а не подключён тестом.
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await main();
