@@ -295,26 +295,56 @@ const r = await checkLiveOffer(product, { sku: product.sku, quantity: 2, region:
 
 ## Набор продавца (К25, с v0.13.0)
 
-`@kuzin4u/agentic-core/merchant` проверяет у продавца обращение агента покупателя и пакет агентской оплаты (РП22 платформы, MERCHANT-API §3). Основной вход его не реэкспортирует. HTTP в ядре нет: каталог ключей читает потребитель.
+`@kuzin4u/agentic-core/merchant` проверяет у продавца обращение агента покупателя и пакет агентской оплаты (РП22 платформы, MERCHANT-API §3). Основной вход его не реэкспортирует. Каталог ключей читает `httpAgentKeys` (с v0.18.0) или ваша функция.
 
 ```ts
-import { MerchantAgentVerifier, acquirerMetadata, MERCHANT_DIAG } from "@kuzin4u/agentic-core/merchant";
+import { acceptPayment, holdPayment, httpAgentKeys, MerchantAgentVerifier, refusalReply } from "@kuzin4u/agentic-core/merchant";
 import { PgNonceStore } from "@kuzin4u/agentic-core";
 
 const v = new MerchantAgentVerifier(
-  async () => {                                  // порт AgentKeySource
-    const r = await fetch("https://<платформа>/.well-known/agent-keys");
-    if (!r.ok) throw new Error(String(r.status));
-    const m = /max-age=(\d+)/.exec(r.headers.get("cache-control") ?? "");
-    return { body: await r.json(), ...(m ? { maxAgeSec: Number(m[1]) } : {}) };
-  },
+  httpAgentKeys("https://<платформа>/.well-known/agent-keys"),
   // SKEW_SEC — signature_skew_sec Платформы; retainMs ≥ 2 × SKEW_SEC × 1000
   { skewSec: SKEW_SEC, nonces: new PgNonceStore(sql, "merchant", { retainMs: 2 * SKEW_SEC * 1000, skewSec: SKEW_SEC }) },
 );
-const r = await v.verifyPackage({ method, path, query, headers, body: bytes }); // body — байты как пришли
-if (r.kind === "package") toAcquirer(acquirerMetadata(r.package));            // aoi — в авторизацию (ПИ-2)
-else showOperator(MERCHANT_DIAG[r.code]);
+const r = await acceptPayment(v, { method, path, query, headers, body: bytes }, { // body — байты как пришли
+  // заказ магазина: order_ref, agent_code, cart_mandate_id, amount (число, не строка), currency
+  find: () => orders.byId(orderId),
+  // одной командой; true — затронута одна строка:
+  // UPDATE orders SET status = 'PAYING' WHERE id = $1 AND status = 'CREATED' AND amount = $2 AND currency = $3
+  claim: (order) => orders.startPaying(order),
+});
+if (r.kind === "refused") return reply(refusalReply(r.code));                // статус и тело {code}
+let view;
+try {
+  const outcome = await acquirer.authorize(r.task);                          // сумма — из заказа, признак aoi — из пакета
+  if (typeof outcome?.approved !== "boolean") throw new Error("ответ эквайрера не по форме");
+  // Решение записывается одной командой: PAID, DECLINED или AWAITING_CONFIRMATION вместе с held
+  const held = !outcome.approved && outcome.reason === "CONFIRMATION_REQUIRED" ? holdPayment(r.task, Date.now() + ORDER_HOLD_MS) : null;
+  view = await orders.finish(r.order.order_ref, outcome, held);              // вид заказа для агента — без held
+} catch {
+  // Любой сбой после отправки задания: деньги могли уйти. Заказ остаётся PAYING до сверки. Не 503: он означал бы «операции не было».
+  return reply({ status: 502 });
+}
+reply({ status: 200, body: view });
 ```
+
+- **`acceptPayment` (К33, с v0.18.0).** Проверяет обращение, заказ и пакет. На один заказ выдаёт задание эквайреру не больше одного раза. Только проверить пакет — `v.verifyPackage(req)`.
+  - **Не освобождайте заказ, если эквайрер не ответил.** Деньги могли уйти, и следующий пакет спишет их второй раз. Освободить можно, когда задание точно не ушло или эквайрер подтвердил, что операции нет.
+  - **Заказы, застрявшие в `PAYING`** (магазин упал, ответ базы или эквайрера потерялся), разбирайте сверкой с эквайрером: сами они не освободятся.
+  - **502 без тела** говорит агенту: исход неизвестен. Он узнаёт его чтением заказа или событием Платформы.
+  - Отказ эквайрера с кодом `CONFIRMATION_REQUIRED` — не `DECLINED`: заказ ждёт, см. ниже.
+  - Исключение из самого `acceptPayment` (порты, набор ГОСТ) — задания ещё не было, ответьте 503. `nonce` мог быть израсходован: агент повторяет запрос с **новой** подписью.
+- **`acceptConfirmation` (К34, с v0.18.0)** — покупку подтверждает человек.
+  - **Состояние заказа — один столбец на обе оплаты:** `CREATED → PAYING → AWAITING_CONFIRMATION → PAYING → PAID / DECLINED`. С двумя столбцами ссылка и новый пакет разом дали бы две оплаты.
+  - **Эквайрер ответил `CONFIRMATION_REQUIRED`** на первую оплату — запишите `AWAITING_CONFIRMATION` и `holdPayment(r.task, срок)` одной командой. Срок — от этого мгновения.
+  - **Агент приносит `{"confirmation_ref": "…"}`** — вызовите `acceptConfirmation(v, req, { find, claim })`. `find` отдаёт заказ с `held`; `held.state`: `WAITING` — ждёт, `PAYING` — оплачивается, `SETTLED` — `PAID` или `DECLINED`.
+  - **`claim` одной командой:** `UPDATE orders SET status = 'PAYING', applied_ref = $2 WHERE id = $1 AND status = 'AWAITING_CONFIRMATION' AND applied_ref IS NULL AND expires_at > now() AND amount = $3 AND currency = $4`.
+  - **Итог:** `authorize` — отправьте задание эквайреру, `settled` — ответьте заказом из результата. Второй `CONFIRMATION_REQUIRED` — уже отказ, `DECLINED`.
+  - **Срок вышел** — переводите заказ в `DECLINED` сами, иначе агент вечно видит «ждёт»: `UPDATE orders SET status = 'DECLINED', held_package = NULL WHERE status = 'AWAITING_CONFIRMATION' AND expires_at <= now()`. Без условия на состояние команда отклонит заказ, который уже оплачивается. Решение эквайрера записывайте только из `PAYING`.
+  - **После любого решения сотрите сохранённый пакет:** в нём реквизит. Пакет и ссылку держите только в `held`: из `settled` он вынут, прочие поля заказа — нет. В журнал их не писать.
+  - **Задание точно не ушло** — верните `AWAITING_CONFIRMATION` и `applied_ref = NULL`, срок прежний; агенту — 503 `UPSTREAM_UNAVAILABLE`: операции не было. Без `NULL` не пройдёт и та же ссылка.
+- **Пример магазина (К35)** — `examples/merchant/shop.mjs`: один файл без сторонних библиотек, заказы в памяти. Показ: `node node_modules/@kuzin4u/agentic-core/examples/merchant/demo.mjs`.
+- **`httpAgentKeys` (К33, с v0.18.0).** Только `https`, без перенаправлений; предел времени 3 с, тела 8 МиБ.
 
 - **Результат `verify(req)`.** `{ kind: "agent", agentCode, kid }`, `{ kind: "refused", code }` или `{ kind: "unsigned" }`. Последний — обращение человека: продавец обслуживает его по своим правилам. Он возможен **только если нет ни одного** из заголовков `x-agent-code`, `signature`, `signature-input`, `content-digest`. Есть хотя бы один, а подпись неполна — `SIGNATURE_INVALID`.
 - **Порядок проверки.**
@@ -339,7 +369,7 @@ else showOperator(MERCHANT_DIAG[r.code]);
 - **ГОСТ (К32, с v0.17.0).** Настройка `gost` — набор `gost3410-2012-256`: `hash` и `verify` поверх вашей криптографической библиотеки. Закрытых ключей не нужно.
   - `gostDigest` — хэш тела у агента с ключом ГОСТ: `sha-256` (по умолчанию, как в ПАО сейчас) или `suite`.
   - Набор недоступен — `verify` бросает исключение: ответьте 503, то же обращение можно повторить.
-  - Ключ в каталоге — `kty: "EC"`, `crv: "G01-256A"`, `alg: "GS256"`. Каталог Платформы такие ключи пока не публикует.
+  - Ключ в каталоге — `kty: "EC"`, `crv: "G01-256A"`, `alg: "GS256"`. Это черновик IETF, его срок истёк 24.12.2026: запись может измениться. Каталог Платформы такие ключи пока не публикует.
 - **Ограничения.**
   - `payload.valid_to` — строка без проверки даты, как у платформы; к пересмотру по К20.
   - Без настройки `gost` ключи ГОСТ пропускаются: для набора они — неизвестный `kid`.

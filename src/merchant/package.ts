@@ -2,6 +2,7 @@
 // до неё тип здесь, разбор повторяет parsePaymentPackage платформы (src/env/acquirer/package.ts): две реализации не
 // расходятся. Суммы в пакете нет: сумма операции — только из заказа продавца и сообщения процессинга (инвариант 5).
 import type { Aoi } from "../pao/types.js";
+import { parseJsonBody } from "./json.js";
 
 export interface PaymentPackage {
   readonly credential_ref: string;
@@ -93,17 +94,7 @@ export function acquirerMetadata(pkg: PaymentPackage): AcquirerMetadata {
   return { credential_ref: pkg.credential_ref, order_ref: pkg.order_ref, aoi: { ...pkg.aoi } };
 }
 
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
 /** Тело пакета: байты — строгий UTF-8 (BOM не снимается, К22 п. 4), затем JSON и разбор. Иначе null. */
 export function decodePaymentPackage(body: string | Uint8Array | undefined): PaymentPackage | null {
-  if (body === undefined) return null;
-  let text: string;
-  if (typeof body === "string") text = body;
-  else {
-    try { text = STRICT_UTF8.decode(body); } catch { return null; }
-  }
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return null; }
-  return parsePaymentPackage(value);
+  return parsePaymentPackage(parseJsonBody(body));
 }

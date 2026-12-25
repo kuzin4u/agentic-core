@@ -2,6 +2,7 @@
 // и у эмулятора продавцов платформы. `SIGNATURE_INVALID` совпадает по имени с кодом PAO_DIAG: реестры разные
 // (продавца и агента), смысл один — отказ подписи агента.
 import type { DiagAction, DiagEntry, DiagSource } from "../diag/index.js";
+import type { MerchantPaymentCode } from "./payment.js";
 import type { MerchantPackageCode } from "./verifier.js";
 
 export type MerchantDiagCode = MerchantPackageCode;
@@ -42,4 +43,25 @@ export const MERCHANT_DIAG: Readonly<Record<MerchantDiagCode, DiagEntry>> = {
   PACKAGE_AGENT_MISMATCH: e("PACKAGE_AGENT_MISMATCH", "stop", NOT_ACCEPTED,
     "aoi.agent_code пакета не равен агенту, подписавшему обращение: агент передаёт реквизит другого агента.",
     "К25 п. 6 (решение владельца 03.11.2026)"),
+};
+
+const own = (code: Exclude<MerchantPaymentCode, MerchantDiagCode>, action: DiagAction, human: string, operator: string, source = AGENT): DiagEntry =>
+  ({ code, component: "core", source, action, human: { ru: human }, operator: { ru: operator }, norm: "К33", since: "0.18.0" });
+
+/** Коды `acceptPayment`: прежние и четыре своих. `MERCHANT_DIAG` не меняется: у потребителей его перечень сверен. */
+export const MERCHANT_PAYMENT_DIAG: Readonly<Record<MerchantPaymentCode, DiagEntry>> = {
+  ...MERCHANT_DIAG,
+  PACKAGE_INVALID: {
+    ...MERCHANT_DIAG.PACKAGE_INVALID,
+    operator: { ru: `${MERCHANT_DIAG.PACKAGE_INVALID.operator.ru} У подтверждения человеком — нет confirmation_ref строкой до 32 знаков.` },
+    norm: `${MERCHANT_DIAG.PACKAGE_INVALID.norm}; К34`,
+  },
+  AGENT_UNIDENTIFIED: own("AGENT_UNIDENTIFIED", "stop", NOT_ACCEPTED,
+    "Пакет оплаты прислан без подписи агента: ни одного из заголовков x-agent-code, signature, signature-input, content-digest."),
+  ORDER_NOT_FOUND: own("ORDER_NOT_FOUND", "stop", "Магазин не нашёл этот заказ.",
+    "Заказа нет в магазине либо его оформил другой агент. Агенту эти случаи не различаются."),
+  ORDER_NOT_PAYABLE: own("ORDER_NOT_PAYABLE", "stop", "Этот заказ сейчас нельзя оплатить.",
+    "Заказ не ждёт оплаты: оплачен, оплачивается, отклонён или отменён, либо изменилась сумма. Задания эквайреру нет. Заказ застрял в оплате — сверьтесь с эквайрером."),
+  PACKAGE_MISMATCH: own("PACKAGE_MISMATCH", "stop", NOT_ACCEPTED,
+    "order_ref или cart_mandate_id пакета не равны заказу магазина: реквизит выдан на другую покупку."),
 };

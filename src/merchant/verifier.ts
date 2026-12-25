@@ -1,5 +1,5 @@
 // Проверка обращения агента у продавца (К25 п. 3–5; РП22 п. 2–3, MERCHANT-API §3–4 платформы).
-// Каталог ключей — через порт потребителя, HTTP в ядре нет. Подпись — по байтам тела (К22).
+// Каталог ключей — через порт: `httpAgentKeys` или своя функция. Подпись — по байтам тела (К22).
 import { ed25519Verifier, type AsyncNonceStore, type HttpLike, type Verifier } from "../signing.js";
 import { verifyRequestCompatAsync, looksLegacy, DEFAULT_ACCEPT_LEGACY_UNTIL } from "../http-signatures-compat.js";
 import { parseSignatures } from "../http-signatures.js";
