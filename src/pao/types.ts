@@ -1,8 +1,8 @@
 // Сгенерировано scripts/gen-pao.mjs из spec/agent-protocol.yaml — не править вручную (К5).
-// Протокол агентских операций (ПАО) 1.5.0, sha-256 41ad1ba878acedee210c6e2afc2465577664e86d2e5626f76bff10f2d6ac1f77
+// Протокол агентских операций (ПАО) 1.5.0, sha-256 043f716325c0662e2aef89966adeb7fe021340e11a94626a6a6784e5bfb8feaf
 
 export const PAO_VERSION = "1.5.0";
-export const PAO_SPEC_SHA256 = "41ad1ba878acedee210c6e2afc2465577664e86d2e5626f76bff10f2d6ac1f77";
+export const PAO_SPEC_SHA256 = "043f716325c0662e2aef89966adeb7fe021340e11a94626a6a6784e5bfb8feaf";
 
 export type ErrorCode = "AGENT_UNKNOWN" | "AGENT_SUSPENDED" | "AGENT_KEY_REVOKED" | "SIGNATURE_INVALID" | "MANDATE_NOT_FOUND" | "MANDATE_EXPIRED" | "MANDATE_REVOKED" | "MANDATE_SCOPE" | "PRINCIPAL_SIGNATURE_PENDING" | "LIMIT_EXCEEDED" | "STATE_UNAVAILABLE" | "CONFIRMATION_REQUIRED" | "CREDENTIAL_INVALID" | "CREDENTIALS_FORBIDDEN" | "IDEMPOTENCY_REQUIRED" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "UPSTREAM_UNAVAILABLE" | "REQUEST_INVALID" | "KEY_INVALID";
 
@@ -33,13 +33,18 @@ export interface Key {
   use?: "response" | "event";
 }
 
+/** Ключ агента: срок действия есть всегда. У ключей Платформы (platform_keys) срока может не быть — у них схема Key. */
+export type AgentKey = Key & {
+  valid_to: string;
+};
+
 export interface AgentSelf {
   agent_code?: string;
   operator?: string;
   class?: "BUYER" | "SELLER" | "SURFACE" | "SERVICE";
   level?: number;
   status?: "ACTIVE" | "SUSPENDED" | "EXCLUDED";
-  keys?: Array<Key>;
+  keys?: Array<AgentKey>;
   rate_limit_per_min?: number;
 }
 
@@ -142,7 +147,16 @@ export interface Credential {
     valid_to?: string;
   };
   aoi: Aoi;
+  /** REVOKED — значение перечня, Платформа его сейчас не отдаёт; получив его, реквизитом не пользуйтесь */
   status: "ISSUED" | "USED" | "EXPIRED" | "REVOKED";
+}
+
+export interface MerchantReadiness {
+  merchant_id: string;
+  /** ACTIVE — знак действует; SUSPENDED — приостановлен оператором, причина не сообщается; NONE — знака нет, снят эквайрером или продавец Платформе неизвестен */
+  status: "ACTIVE" | "SUSPENDED" | "NONE";
+  /** Время записи, от которой действует статус; записей нет — null */
+  since: string | null;
 }
 
 export interface ConfirmationRequest {
@@ -233,14 +247,14 @@ export interface PaoOperations {
       alg: string;
       public_key: string;
     };
-    response: Key;
+    response: AgentKey;
   };
   /** Отзыв своего ключа */
   "POST /pao/v1/agent/keys/{kid}/revoke": {
     path: { kid: string; };
     query: never;
     body: never;
-    response: Key;
+    response: AgentKey;
   };
   /** Запрос мандата; подпись — у принципала в банке */
   "POST /pao/v1/mandates": {
@@ -304,6 +318,13 @@ export interface PaoOperations {
     query: never;
     body: never;
     response: Confirmation;
+  };
+  /** Знак готовности продавца */
+  "GET /pao/v1/merchants/{merchant_id}/readiness": {
+    path: { merchant_id: string; };
+    query: never;
+    body: never;
+    response: MerchantReadiness;
   };
   /** Операции по мандату */
   "GET /pao/v1/operations": {
@@ -379,7 +400,8 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "success": 200,
     "errors": [
       401,
-      403
+      403,
+      503
     ],
     "pathParams": [],
     "query": [],
@@ -396,6 +418,7 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "errors": [
       400,
       401,
+      403,
       409,
       422,
       503
@@ -418,7 +441,7 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
       }
     },
     "response": {
-      "$ref": "#/components/schemas/Key"
+      "$ref": "#/components/schemas/AgentKey"
     }
   },
   "POST /pao/v1/agent/keys/{kid}/revoke": {
@@ -428,14 +451,19 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "idempotent": true,
     "success": 200,
     "errors": [
-      401
+      400,
+      401,
+      403,
+      409,
+      422,
+      503
     ],
     "pathParams": [
       "kid"
     ],
     "query": [],
     "response": {
-      "$ref": "#/components/schemas/Key"
+      "$ref": "#/components/schemas/AgentKey"
     }
   },
   "POST /pao/v1/mandates": {
@@ -488,6 +516,8 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "idempotent": false,
     "success": 200,
     "errors": [
+      401,
+      403,
       404,
       503
     ],
@@ -505,7 +535,14 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": true,
     "success": 200,
-    "errors": [],
+    "errors": [
+      400,
+      401,
+      403,
+      404,
+      409,
+      503
+    ],
     "pathParams": [
       "id"
     ],
@@ -520,7 +557,12 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": false,
     "success": 200,
-    "errors": [],
+    "errors": [
+      401,
+      403,
+      404,
+      503
+    ],
     "pathParams": [
       "id"
     ],
@@ -537,6 +579,9 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "success": 201,
     "errors": [
       400,
+      401,
+      403,
+      404,
       409,
       422,
       428,
@@ -557,7 +602,12 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": false,
     "success": 200,
-    "errors": [],
+    "errors": [
+      401,
+      403,
+      409,
+      503
+    ],
     "pathParams": [
       "ref"
     ],
@@ -588,7 +638,12 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": false,
     "success": 200,
-    "errors": [],
+    "errors": [
+      400,
+      401,
+      403,
+      503
+    ],
     "pathParams": [
       "id"
     ],
@@ -597,13 +652,39 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
       "$ref": "#/components/schemas/Confirmation"
     }
   },
+  "GET /pao/v1/merchants/{merchant_id}/readiness": {
+    "method": "GET",
+    "path": "/pao/v1/merchants/{merchant_id}/readiness",
+    "signed": true,
+    "idempotent": false,
+    "success": 200,
+    "errors": [
+      400,
+      401,
+      403,
+      503
+    ],
+    "pathParams": [
+      "merchant_id"
+    ],
+    "query": [],
+    "response": {
+      "$ref": "#/components/schemas/MerchantReadiness"
+    }
+  },
   "GET /pao/v1/operations": {
     "method": "GET",
     "path": "/pao/v1/operations",
     "signed": true,
     "idempotent": false,
     "success": 200,
-    "errors": [],
+    "errors": [
+      400,
+      401,
+      403,
+      404,
+      503
+    ],
     "pathParams": [],
     "query": [
       {
@@ -672,7 +753,13 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": true,
     "success": 200,
-    "errors": [],
+    "errors": [
+      400,
+      401,
+      403,
+      409,
+      503
+    ],
     "pathParams": [],
     "query": [],
     "body": {
@@ -688,7 +775,12 @@ export const PAO_OPERATIONS: Record<PaoOperationKey, PaoOperationSpec> = {
     "signed": true,
     "idempotent": false,
     "success": 200,
-    "errors": [],
+    "errors": [
+      400,
+      401,
+      403,
+      503
+    ],
     "pathParams": [],
     "query": [
       {
@@ -950,6 +1042,26 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
       }
     }
   },
+  "AgentKey": {
+    "description": "Ключ агента: срок действия есть всегда. У ключей Платформы (platform_keys) срока может не быть — у них схема Key.",
+    "allOf": [
+      {
+        "$ref": "#/components/schemas/Key"
+      },
+      {
+        "type": "object",
+        "required": [
+          "valid_to"
+        ],
+        "properties": {
+          "valid_to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    ]
+  },
   "AgentSelf": {
     "type": "object",
     "properties": {
@@ -982,7 +1094,7 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
       "keys": {
         "type": "array",
         "items": {
-          "$ref": "#/components/schemas/Key"
+          "$ref": "#/components/schemas/AgentKey"
         }
       },
       "rate_limit_per_min": {
@@ -1373,12 +1485,41 @@ export const PAO_SCHEMAS: Record<string, unknown> = {
       },
       "status": {
         "type": "string",
+        "description": "REVOKED — значение перечня, Платформа его сейчас не отдаёт; получив его, реквизитом не пользуйтесь",
         "enum": [
           "ISSUED",
           "USED",
           "EXPIRED",
           "REVOKED"
         ]
+      }
+    }
+  },
+  "MerchantReadiness": {
+    "type": "object",
+    "required": [
+      "merchant_id",
+      "status",
+      "since"
+    ],
+    "properties": {
+      "merchant_id": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "description": "ACTIVE — знак действует; SUSPENDED — приостановлен оператором, причина не сообщается; NONE — знака нет, снят эквайрером или продавец Платформе неизвестен",
+        "enum": [
+          "ACTIVE",
+          "SUSPENDED",
+          "NONE"
+        ]
+      },
+      "since": {
+        "type": "string",
+        "format": "date-time",
+        "nullable": true,
+        "description": "Время записи, от которой действует статус; записей нет — null"
       }
     }
   },

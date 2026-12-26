@@ -79,6 +79,15 @@ describe("ПАО: клиент против заглушки", () => {
     expect(stub.violations).toEqual([]);
   });
 
+  it("К37: у ключа агента срок есть всегда — заданный тестом как есть, незаданный — срок нового ключа", async () => {
+    const at = Date.parse("2026-12-26T00:00:00Z"), day = 24 * 3600 * 1000;
+    const { client, stub, signer, publicKey } = await setup({ now: () => at, keyTtlDays: 30 }, { now: () => new Date(at) });
+    expect((await client.call("GET /pao/v1/agent", {})).keys).toMatchObject([{ kid: signer.kid, valid_to: new Date(at + 30 * day).toISOString() }]);
+    stub["opts"].agents[0]!.keys = [{ kid: signer.kid, alg: "ed25519", publicKey, status: "ACTIVE", validTo: "2027-01-02T00:00:00.000Z" }];
+    expect((await client.call("GET /pao/v1/agent", {})).keys).toMatchObject([{ valid_to: "2027-01-02T00:00:00.000Z" }]);
+    expect(stub.violations).toEqual([]);
+  });
+
   it("изменяющий метод: тело по схеме, Idempotency-Key, повтор с тем же ключом даёт прежний результат", async () => {
     let n = 0;
     const { client, stub } = await setup({ handlers: { "POST /pao/v1/mandates": ({ body }) => (n++, { body: created(body) }) } });
