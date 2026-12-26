@@ -257,7 +257,12 @@ export class MerchantAgentVerifier {
         },
       },
     );
-    return r.ok ? { kind: "agent", agentCode, kid } : refused("SIGNATURE_INVALID");
+    if (!r.ok) return refused("SIGNATURE_INVALID");
+    // Время — ещё раз, по свежим часам и в миллисекундах: чтение каталога и запись `nonce` идут долго, а хранится он 2 × skew.
+    // Без этой сверки обращение с края окна принималось бы второй раз, когда `nonce` уже стёрт.
+    const signedAt = r.profile === "rfc9421" ? (r.created ?? Number.NaN) * 1000 : Date.parse(h["x-timestamp"] ?? "");
+    if (!(Math.abs(this.#o.now() - signedAt) <= this.#o.skewSec * 1000)) return refused("SIGNATURE_INVALID");
+    return { kind: "agent", agentCode, kid };
   }
 
   /** Пакет агентской оплаты (К25 п. 6): сначала подпись, затем строгий разбор тела, затем `aoi.agent_code` ↔ агент подписи. */

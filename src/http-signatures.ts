@@ -436,6 +436,10 @@ function* verifyOne(
   if (policy.requireCreated !== false && p.params.created === undefined) {
     return { ok: false, code: "SIGNATURE_MALFORMED", reason: "created is absent" };
   }
+  // Срок не числом разбор отдаёт как отсутствующий: без отказа здесь просроченная подпись прошла бы.
+  if (p.params.expires === undefined && p.rawParams.has("expires")) {
+    return { ok: false, code: "SIGNATURE_MALFORMED", reason: "expires is not a number" };
+  }
   if (policy.requireExpires && p.params.expires === undefined) {
     return { ok: false, code: "SIGNATURE_MALFORMED", reason: "expires is absent" };
   }
