@@ -186,6 +186,17 @@ components:
           enum:
           - response
           - event
+    AgentKey:
+      description: "Ключ агента: срок действия есть всегда. У ключей Платформы (platform_keys) срока может не быть — у них схема Key."
+      allOf:
+      - $ref: '#/components/schemas/Key'
+      - type: object
+        required:
+        - valid_to
+        properties:
+          valid_to:
+            type: string
+            format: date-time
     AgentSelf:
       type: object
       properties:
@@ -211,7 +222,7 @@ components:
         keys:
           type: array
           items:
-            $ref: '#/components/schemas/Key'
+            $ref: '#/components/schemas/AgentKey'
         rate_limit_per_min:
           type: integer
     MandateRequest:
@@ -511,11 +522,33 @@ components:
           $ref: '#/components/schemas/Aoi'
         status:
           type: string
+          description: "REVOKED — значение перечня, Платформа его сейчас не отдаёт; получив его, реквизитом не пользуйтесь"
           enum:
           - ISSUED
           - USED
           - EXPIRED
           - REVOKED
+    MerchantReadiness:
+      type: object
+      required:
+      - merchant_id
+      - status
+      - since
+      properties:
+        merchant_id:
+          type: string
+        status:
+          type: string
+          description: "ACTIVE — знак действует; SUSPENDED — приостановлен оператором, причина не сообщается; NONE — знака нет, снят эквайрером или продавец Платформе неизвестен"
+          enum:
+          - ACTIVE
+          - SUSPENDED
+          - NONE
+        since:
+          type: string
+          format: date-time
+          nullable: true
+          description: "Время записи, от которой действует статус; записей нет — null"
     ConfirmationRequest:
       type: object
       required:
@@ -817,6 +850,7 @@ paths:
         '401': &id001
           $ref: '#/components/responses/Error'
         '403': *id001
+        '503': *id001
   /pao/v1/agent/keys:
     post:
       summary: Новый ключ
@@ -850,9 +884,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Key'
+                $ref: '#/components/schemas/AgentKey'
         '400': *id001
         '401': *id001
+        '403': *id001
         '409': *id001
         '422': *id001
         '503': *id001
@@ -878,8 +913,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Key'
+                $ref: '#/components/schemas/AgentKey'
+        '400': *id001
         '401': *id001
+        '403': *id001
+        '409': *id001
+        '422': *id001
+        '503': *id001
   /pao/v1/mandates:
     post:
       summary: Запрос мандата; подпись — у принципала в банке
@@ -950,6 +990,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MandateVerify'
+        '401': *id001
+        '403': *id001
         '404': *id001
         '503': *id001
   /pao/v1/mandates/{id}/relinquish:
@@ -976,6 +1018,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Mandate'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '404': *id001
+        '409': *id001
+        '503': *id001
   /pao/v1/mandates/{id}/evidence:
     get:
       summary: Выписка из журнала согласий
@@ -998,6 +1046,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Evidence'
+        '401': *id001
+        '403': *id001
+        '404': *id001
+        '503': *id001
   /pao/v1/credentials:
     post:
       summary: Агентский платёжный реквизит на заказ
@@ -1016,6 +1068,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Credential'
         '400': *id001
+        '401': *id001
+        '403': *id001
+        '404': *id001
         '409': *id001
         '422': *id001
         '428': *id001
@@ -1041,9 +1096,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Credential'
+        '401': *id001
+        '403': *id001
+        '409': *id001
+        '503': *id001
   /pao/v1/confirmations:
     post:
       summary: Запросить подтверждение у человека
+      description: >-
+        В 1.5.x Платформа этим методом запрос не создаёт: любое обращение получает 400 `REQUEST_INVALID`. Запрос
+        подтверждения создаёт сама Платформа при авторизации, агент узнаёт о нём событием `confirmation.required`. Ответ 201
+        описан для будущей редакции; отказы проверки обращения — 401, 403 и 503, как у прочих методов (§6).
       parameters: *id009
       requestBody:
         required: true
@@ -1086,6 +1149,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Confirmation'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '503': *id001
+  /pao/v1/merchants/{merchant_id}/readiness:
+    get:
+      summary: Знак готовности продавца
+      parameters:
+      - name: merchant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      - *id002
+      - *id003
+      - *id004
+      - *id005
+      - *id006
+      responses:
+        '200':
+          description: OK; Cache-Control no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantReadiness'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '503': *id001
   /pao/v1/operations:
     get:
       summary: Операции по мандату
@@ -1109,9 +1203,17 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Operation'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '404': *id001
+        '503': *id001
   /pao/v1/operations/{op_ref}:
     get:
       summary: Операция
+      description: >-
+        Операции нет, она чужая или ещё без итога — в 1.5.x один ответ 400 `REQUEST_INVALID`, а не 404: отдельного кода нет.
+        Ответ 404 описан для будущей редакции; отказы проверки обращения — 401, 403 и 503, как у прочих методов (§6).
       parameters:
       - name: op_ref
         in: path
@@ -1134,6 +1236,8 @@ paths:
   /pao/v1/disputes:
     post:
       summary: Спор по поручению человека
+      description: >-
+        В 1.5.x Платформа этого метода не обслуживает: ответ — 404 `REQUEST_INVALID` транспорта (§6).
       parameters: *id009
       requestBody:
         required: true
@@ -1151,6 +1255,8 @@ paths:
   /pao/v1/disputes/{id}:
     get:
       summary: Спор
+      description: >-
+        В 1.5.x Платформа этого метода не обслуживает: ответ — 404 `REQUEST_INVALID` транспорта (§6).
       parameters:
       - name: id
         in: path
@@ -1186,6 +1292,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Subscription'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '409': *id001
+        '503': *id001
   /pao/v1/events:
     get:
       summary: События (pull)
@@ -1208,3 +1319,7 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Event'
+        '400': *id001
+        '401': *id001
+        '403': *id001
+        '503': *id001

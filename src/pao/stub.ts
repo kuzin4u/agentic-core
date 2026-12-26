@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { IdempotencyConflict, IdempotencyStore } from "../idempotency.js";
 import { verifyRequestCompat, DEFAULT_ACCEPT_LEGACY_UNTIL } from "../http-signatures-compat.js";
 import { ed25519SpkiPoint } from "../ed25519.js";
-import { PAO_ERRORS, PAO_OPERATIONS, type Configuration, type ErrorCode, type Key, type Error as PaoErrorBody, type PaoOperationKey, type PaoOperations } from "./types.js";
+import { PAO_ERRORS, PAO_OPERATIONS, type Configuration, type AgentKey, type ErrorCode, type Error as PaoErrorBody, type PaoOperationKey, type PaoOperations } from "./types.js";
 import { validatePao } from "./validate.js";
 import { routePattern } from "./route.js";
 
@@ -276,7 +276,7 @@ export class PaoStub {
       const a = this.opts.agents.find((x) => x.agentCode === agentCode)!;
       const now = this.now();
       // Как у Платформы: в ответе только действующие ключи; срок — на момент обращения.
-      const keys = a.keys.filter((k) => keyStatus(k, now) === "ACTIVE").map(keyBody);
+      const keys = a.keys.filter((k) => keyStatus(k, now) === "ACTIVE").map((k) => this.keyBody(k, now));
       return {
         body: {
           agent_code: a.agentCode,
@@ -311,7 +311,7 @@ export class PaoStub {
     const me = this.opts.agents.find((a) => a.agentCode === agentCode)!;
     const own = me.keys.find(same);
     // Свой действующий ключ повторно — тот же Key, 201, без новой записи и без повторного сокращения сроков (РП23 доп. 7).
-    if (own) return keyStatus(own, now) === "ACTIVE" ? { status: 201, body: keyBody(own) } : { error: { code: "KEY_INVALID" } };
+    if (own) return keyStatus(own, now) === "ACTIVE" ? { status: 201, body: this.keyBody(own, now) } : { error: { code: "KEY_INVALID" } };
     if (this.opts.agents.some((a) => a.keys.some(same))) return { error: { code: "KEY_INVALID" } };
     const day = 24 * 3600 * 1000;
     const overlapEnd = now + (this.opts.keyOverlapDays ?? 7) * day;
@@ -323,7 +323,17 @@ export class PaoStub {
       validFrom: new Date(now).toISOString(), validTo: new Date(now + (this.opts.keyTtlDays ?? 90) * day).toISOString(),
     };
     me.keys.push(key);
-    return { status: 201, body: keyBody(key) };
+    return { status: 201, body: this.keyBody(key, now) };
+  }
+
+  /** Ключ в ответе — только ACTIVE (отбор у вызывающего). Срок у ключа агента по контракту есть всегда (К37): тест его не
+   *  задал — срок нового ключа от этого обращения. */
+  private keyBody(k: PaoStubKey, now: number): AgentKey {
+    return {
+      kid: k.kid, alg: k.alg, public_key: k.publicKey, status: "ACTIVE",
+      ...(k.validFrom !== undefined && { valid_from: k.validFrom }),
+      valid_to: k.validTo ?? new Date(now + (this.opts.keyTtlDays ?? 90) * 24 * 3600 * 1000).toISOString(),
+    };
   }
 
   private now(): number {
@@ -341,14 +351,6 @@ function keyStatus(k: PaoStubKey, now: number): "ACTIVE" | "REVOKED" | "EXPIRED"
   const s = k.status ?? "ACTIVE";
   if (s !== "ACTIVE") return s;
   return k.validTo !== undefined && Date.parse(k.validTo) <= now ? "EXPIRED" : "ACTIVE";
-}
-
-function keyBody(k: PaoStubKey): Key {
-  return {
-    kid: k.kid, alg: k.alg, public_key: k.publicKey, status: "ACTIVE",
-    ...(k.validFrom !== undefined && { valid_from: k.validFrom }),
-    ...(k.validTo !== undefined && { valid_to: k.validTo }),
-  };
 }
 
 /** Отпечаток JWK по RFC 7638 для Ed25519 (RFC 8037): SHA-256 от {"crv","kty","x"}, base64url без дополнения (РП23 п. 3). */
